@@ -2,9 +2,6 @@ name: Trading 212 Bot (Demo Dry Run)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - fix/trading-bot-safe-api
 
 concurrency:
   group: trading212-bot
@@ -31,27 +28,4 @@ jobs:
           T212_API_SECRET: ${{ secrets.T212_DEMO_API_SECRET }}
           T212_ENV: demo
           T212_DRY_RUN: 'true'
-        run: |
-          python bot.py > /tmp/demo-check.txt 2>&1 && rc=0 || rc=$?
-          if [ "$rc" -eq 0 ]; then
-            if grep -q 'Target already met' /tmp/demo-check.txt; then
-              echo '::notice::Demo positions checked; target already met so pending orders were not checked. No order was submitted.'
-            else
-              echo '::notice::Demo dry-run succeeded. No order was submitted.'
-            fi
-          elif grep -q '401 Client Error' /tmp/demo-check.txt; then
-            echo '::error::Demo authentication failed (HTTP 401).'
-          elif grep -q '403 Client Error' /tmp/demo-check.txt; then
-            echo '::error::Demo API access was forbidden (HTTP 403).'
-          elif grep -q '404 Client Error' /tmp/demo-check.txt; then
-            echo '::error::Demo API endpoint not found (HTTP 404).'
-          elif grep -q '429 Client Error' /tmp/demo-check.txt; then
-            echo '::error::Demo API rate limit reached (HTTP 429).'
-          elif grep -q 'are required' /tmp/demo-check.txt; then
-            echo '::error::A required demo credential was not available to the workflow.'
-          elif grep -qiE 'response|position|order' /tmp/demo-check.txt; then
-            echo '::error::Demo returned an unexpected or unusable response.'
-          else
-            echo '::error::Demo connection failed; check private workflow logs.'
-          fi
-          exit "$rc"
+        run: python bot.py
