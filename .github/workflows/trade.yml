@@ -2,9 +2,6 @@ name: Trading 212 Bot (Demo Dry Run)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - fix/trading-bot-safe-api
 
 concurrency:
   group: trading212-bot
@@ -31,17 +28,4 @@ jobs:
           T212_API_SECRET: ${{ secrets.T212_DEMO_API_SECRET }}
           T212_ENV: demo
           T212_DRY_RUN: 'true'
-        run: |
-          python bot.py > /tmp/demo-check.txt 2>&1 && rc=0 || rc=$?
-          if [ "$rc" -eq 0 ]; then
-            echo '::notice::Demo dry-run succeeded. No order was submitted.'
-          elif grep -q '403 Client Error' /tmp/demo-check.txt; then
-            if grep -q 'Current .* holdings:' /tmp/demo-check.txt; then
-              echo '::error::Demo pending-orders request was forbidden (HTTP 403).'
-            else
-              echo '::error::Demo positions request was forbidden (HTTP 403).'
-            fi
-          else
-            echo '::error::Demo check failed; see private workflow logs.'
-          fi
-          exit "$rc"
+        run: python bot.py
