@@ -2,6 +2,9 @@ name: Trading 212 Bot (Demo Dry Run)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - fix/trading-bot-safe-api
 
 concurrency:
   group: trading212-bot
