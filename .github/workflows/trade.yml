@@ -2,9 +2,6 @@ name: Trading 212 Bot (Demo Dry Run)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - fix/trading-bot-safe-api
 
 concurrency:
   group: trading212-bot
@@ -31,35 +28,4 @@ jobs:
           T212_API_SECRET: ${{ secrets.T212_DEMO_API_SECRET }}
           T212_ENV: demo
           T212_DRY_RUN: 'true'
-        run: |
-          python bot.py > /tmp/demo-check.txt 2>&1 && rc=0 || rc=$?
-          if [ "$rc" -eq 0 ]; then
-            if grep -q 'Target already met' /tmp/demo-check.txt; then
-              echo '::notice::Demo positions checked; target already met so orders were not checked. No order was placed.'
-            elif grep -q 'An active order' /tmp/demo-check.txt; then
-              echo '::notice::Demo positions and orders checked; an active order was found. No order was placed.'
-            elif grep -q 'DRY RUN' /tmp/demo-check.txt; then
-              echo '::notice::Demo positions and orders checked and dry run succeeded. No order was placed.'
-            else
-              echo '::notice::Demo check succeeded. No order was placed.'
-            fi
-          elif grep -q '403 Client Error' /tmp/demo-check.txt; then
-            if grep -q 'Current .* holdings:' /tmp/demo-check.txt; then
-              echo '::error::Demo pending-orders request was forbidden (HTTP 403).'
-            else
-              echo '::error::Demo positions request was forbidden (HTTP 403).'
-            fi
-          elif grep -q '401 Client Error' /tmp/demo-check.txt; then
-            echo '::error::Demo authentication failed (HTTP 401).'
-          elif grep -q '429 Client Error' /tmp/demo-check.txt; then
-            echo '::error::Demo API rate limit reached (HTTP 429).'
-          elif grep -q '404 Client Error' /tmp/demo-check.txt; then
-            echo '::error::Demo API endpoint not found (HTTP 404).'
-          elif grep -q 'are required' /tmp/demo-check.txt; then
-            echo '::error::A required demo credential was unavailable.'
-          elif grep -qiE 'response|position|order' /tmp/demo-check.txt; then
-            echo '::error::Demo returned an unexpected or unusable response.'
-          else
-            echo '::error::Demo connection failed; inspect workflow logs.'
-          fi
-          exit "$rc"
+        run: python bot.py
