@@ -34,8 +34,20 @@ jobs:
         run: |
           python bot.py > /tmp/demo-review.txt 2>&1 && rc=0 || rc=$?
           if [ "$rc" -eq 0 ]; then
-            python -c 'import re; s=open("/tmp/demo-review.txt").read(); q=re.search(r"Current AAPL_US_EQ holdings: ([0-9.]+) shares",s); d=re.search(r"DRY RUN \(demo\): would submit market buy .*quantity.*?: ([0-9.]+)",s); print("::notice::Demo Apple holdings: " + (q.group(1) if q else "unavailable") + "; proposed market-buy quantity: " + (d.group(1) if d else "none") + "; " + ("active order found" if "An active order" in s else "target met" if "Target already met" in s else "dry-run only"))'
+            echo '::notice::Demo read-only check succeeded.'
+          elif grep -q '401 Client Error' /tmp/demo-review.txt; then
+            echo '::error::Demo authentication rejected (HTTP 401).'
+          elif grep -q '403 Client Error' /tmp/demo-review.txt; then
+            echo '::error::Demo API access forbidden (HTTP 403).'
+          elif grep -q '429 Client Error' /tmp/demo-review.txt; then
+            echo '::error::Demo API rate limit reached (HTTP 429).'
+          elif grep -q '404 Client Error' /tmp/demo-review.txt; then
+            echo '::error::Demo API endpoint not found (HTTP 404).'
+          elif grep -q 'are required' /tmp/demo-review.txt; then
+            echo '::error::A demo credential was missing.'
+          elif grep -qi 'timed out' /tmp/demo-review.txt; then
+            echo '::error::Demo API timed out.'
           else
-            echo '::error::Demo read-only check failed. No order was sent.'
+            echo '::error::Demo read-only check returned another error.'
           fi
           exit "$rc"
