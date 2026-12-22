@@ -1,7 +1,9 @@
 name: Trading 212 Bot (Demo Dry Run)
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - fix/trading-bot-safe-api
 
 concurrency:
   group: trading212-bot
@@ -12,6 +14,7 @@ permissions:
 
 jobs:
   test-and-dry-run:
+    if: github.run_attempt == 1 && github.event.head_commit.message == "One-time demo Apple order df0d8dab8d5a4831b0a0d1cbb73f324d"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,5 +30,43 @@ jobs:
           T212_API_KEY: ${{ secrets.T212_DEMO_API_KEY }}
           T212_API_SECRET: ${{ secrets.T212_DEMO_API_SECRET }}
           T212_ENV: demo
-          T212_DRY_RUN: 'true'
-        run: python bot.py
+          T212_DRY_RUN: 'false'
+        run: |
+          python - <<'PY'
+          import contextlib, io, os, re, sys
+          import bot, requests
+          assert os.environ.get("T212_ENV") == "demo" and os.environ.get("T212_DRY_RUN") == "false"
+          class Once:
+              def __init__(self):
+                  self.used = False
+                  self.response = None
+              def get(self, url, **kw):
+                  if not url.startswith("https://demo.trading212.com/api/v0/equity/"):
+                      raise ValueError("Non-demo request blocked")
+                  return requests.get(url, **kw)
+              def post(self, url, **kw):
+                  if self.used or url != "https://demo.trading212.com/api/v0/equity/orders/market" or kw.get("json") != {"ticker": "AAPL_US_EQ", "quantity": 1.0}:
+                      raise ValueError("Order does not match the approved demo order")
+                  self.used = True
+                  self.response = requests.post(url, **kw)
+                  return self.response
+          session = Once()
+          with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+              rc = bot.run(session=session)
+          if not session.used:
+              print("::warning::No demo order sent: safety checks or preconditions stopped the order.")
+              sys.exit(1)
+          if rc != 0 or session.response is None:
+              print("::error::Demo order outcome uncertain. Check Trading 212 orders and history before any retry.")
+              sys.exit(1)
+          try:
+              data = session.response.json()
+              oid = data.get("id")
+              status = data.get("status")
+              if not isinstance(oid, int) or isinstance(oid, bool) or status not in {"LOCAL","UNCONFIRMED","CONFIRMED","NEW","CANCELLING","CANCELLED","PARTIALLY_FILLED","FILLED","REJECTED","REPLACING","REPLACED"}:
+                  raise ValueError("Unrecognized order response")
+              print("::notice::Demo Apple market order ID " + str(oid) + "; status " + status + ".")
+          except Exception:
+              print("::error::Demo order response was unclear. Check Trading 212 orders and history before any retry.")
+              sys.exit(1)
+          PY
