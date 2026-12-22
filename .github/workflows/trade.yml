@@ -2,6 +2,9 @@ name: Trading 212 Bot (Demo Dry Run)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - fix/trading-bot-safe-api
 
 concurrency:
   group: trading212-bot
@@ -28,4 +31,11 @@ jobs:
           T212_API_SECRET: ${{ secrets.T212_DEMO_API_SECRET }}
           T212_ENV: demo
           T212_DRY_RUN: 'true'
-        run: python bot.py
+        run: |
+          python bot.py > /tmp/demo-review.txt 2>&1 && rc=0 || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            python -c 'import re; s=open("/tmp/demo-review.txt").read(); q=re.search(r"Current AAPL_US_EQ holdings: ([0-9.]+) shares",s); d=re.search(r"DRY RUN \(demo\): would submit market buy .*quantity.*?: ([0-9.]+)",s); print("::notice::Demo Apple holdings: " + (q.group(1) if q else "unavailable") + "; proposed market-buy quantity: " + (d.group(1) if d else "none") + "; " + ("active order found" if "An active order" in s else "target met" if "Target already met" in s else "dry-run only"))'
+          else
+            echo '::error::Demo read-only check failed. No order was sent.'
+          fi
+          exit "$rc"
