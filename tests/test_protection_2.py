@@ -54,16 +54,68 @@ class ProtectionModelTests(unittest.TestCase):
         self.assertEqual(self.model.snapshot(), before)
 
 
-    def test_decimal_trap_during_entry_arithmetic_leaves_state_unchanged(self):
-        self.model.apply(EntryFill("seed", 1, D("1"), D("100")))
+    def test_decimal_trap_during_fill_arithmetic_leaves_state_unchanged(self):
+        self.model.apply(EntryFill("e1", 1, D("1"), D("0.5")))
+        self.model.apply(EntryFill("e2", 2, D("2"), D("0.25")))
+        self.model.apply(StopRequest("r1", 3, "s1", D("3"), D("1")))
+        self.model.apply(StopAccepted("a1", 4, "s1", D("3")))
         before = self.model.snapshot()
         with localcontext() as context:
             context.prec = 3
             context.traps[Inexact] = True
             with self.assertRaises(Inexact):
-                self.model.apply(EntryFill("e1", 2, D("1.23"), D("1.23")))
+                self.model.apply(StopFill("f1", 5, "s1", D("1"), D("2")))
         self.assertEqual(self.model.snapshot(), before)
-        self.assertEqual(len(self.model.history), 1)
+        self.assertEqual(len(self.model.history), 4)
+
+
+    def test_low_ambient_precision_cannot_round_unresolved_quantity_into_coverage(self):
+        with localcontext() as context:
+            context.prec = 3
+            self.model.apply(EntryFill("e1", 1, D("999999999999"), D("1")))
+            self.model.apply(EntryFill("e2", 2, D("0.000000000001"), D("1")))
+            self.model.apply(StopRequest("r1", 3, "s1", D("999999999999"), D("1")))
+            snap = self.model.apply(StopAccepted("a1", 4, "s1", D("999999999999")))
+        self.assertEqual(snap.position_quantity, D("999999999999.000000000001"))
+        self.assertEqual(snap.stop_covered_quantity, D("999999999999"))
+        self.assertEqual(snap.exposure_status, ExposureStatus.UNPROTECTED)
+
+
+    def test_smallest_supported_coverage_gap_survives_low_ambient_precision(self):
+        # Both quantities are supported (<=28 significant digits, >=1e-12),
+        # but differ by only 1e-39. Precision 3 would round the position to
+        # the accepted amount and falsely report matched coverage.
+        position = D("2.000000000000000000000000001e-12")
+        accepted = D("2e-12")
+        with localcontext() as context:
+            context.prec = 3
+            self.model.apply(EntryFill("e1", 1, position, D("1")))
+            self.model.apply(StopRequest("r1", 2, "s1", position, D("1")))
+            snap = self.model.apply(StopAccepted("a1", 3, "s1", accepted))
+        self.assertEqual(snap.position_quantity, position)
+        self.assertEqual(snap.stop_covered_quantity, accepted)
+        self.assertEqual(snap.exposure_status, ExposureStatus.UNPROTECTED)
+        self.assertFalse(snap.authorized)
+
+
+    def test_out_of_domain_decimal_exponents_and_digits_fail_without_commit(self):
+        for bad in (D("1e13"), D("1e-13"), D("1.0000000000000000000000000001")):
+            with self.subTest(bad=bad), self.assertRaises(EventError):
+                self.model.apply(EntryFill("e1", 1, bad, D("1")))
+            self.assertEqual(self.model.snapshot().exposure_status, ExposureStatus.FLAT)
+            self.assertEqual(self.model.snapshot().sequence, 0)
+            self.assertEqual(len(self.model.history), 0)
+
+
+    def test_maximum_supported_cost_ledger_does_not_round_coverage(self):
+        self.model.apply(EntryFill("e1", 1, D("1e12"), D("1e12")))
+        self.model.apply(StopRequest("r1", 2, "s1", D("1e12"), D("1")))
+        with localcontext() as context:
+            context.prec = 1
+            snap = self.model.apply(StopAccepted("a1", 3, "s1", D("1e12")))
+        self.assertEqual(snap.position_quantity, D("1e12"))
+        self.assertEqual(snap.stop_covered_quantity, D("1e12"))
+        self.assertEqual(snap.exposure_status, ExposureStatus.COVERAGE_MATCHED)
 
 
     def test_non_decimal_and_non_finite_values_rejected(self):
