@@ -2,9 +2,6 @@ name: Trading 212 Bot (Demo Dry Run)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - fix/trading-bot-safe-api
 
 concurrency:
   group: trading212-bot
@@ -31,23 +28,4 @@ jobs:
           T212_API_SECRET: ${{ secrets.T212_DEMO_API_SECRET }}
           T212_ENV: demo
           T212_DRY_RUN: 'true'
-        run: |
-          python bot.py > /tmp/demo-retry.txt 2>&1 && rc=0 || rc=$?
-          if [ "$rc" -eq 0 ]; then
-            python -c 'import re; s=open("/tmp/demo-retry.txt").read(); q=re.search(r"Current AAPL_US_EQ holdings: ([0-9.]+) shares",s); d=re.search(r"DRY RUN \(demo\): would submit market buy .*quantity.*?: ([0-9.]+)",s); print("::notice::Demo Apple holdings: " + (q.group(1) if q else "unavailable") + "; proposed market-buy quantity: " + (d.group(1) if d else "none") + "; " + ("active order found" if "An active order" in s else "target met" if "Target already met" in s else "dry-run only"))'
-          elif grep -q '401 Client Error' /tmp/demo-retry.txt; then
-            echo '::error::Demo authentication rejected (HTTP 401). No order sent.'
-          elif grep -q '403 Client Error' /tmp/demo-retry.txt; then
-            echo '::error::Demo API access forbidden (HTTP 403). No order sent.'
-          elif grep -q '429 Client Error' /tmp/demo-retry.txt; then
-            echo '::error::Demo API rate limit reached (HTTP 429). No order sent.'
-          elif grep -q '404 Client Error' /tmp/demo-retry.txt; then
-            echo '::error::Demo API endpoint not found (HTTP 404). No order sent.'
-          elif grep -q 'are required' /tmp/demo-retry.txt; then
-            echo '::error::A demo credential was missing. No order sent.'
-          elif grep -qi 'timed out' /tmp/demo-retry.txt; then
-            echo '::error::Demo API timed out. No order sent.'
-          else
-            echo '::error::Demo read-only check returned another error. No order sent.'
-          fi
-          exit "$rc"
+        run: python bot.py
