@@ -85,6 +85,10 @@ export T212_ENV="live"   # optional; default is "live"; use "demo" for paper tra
 
 API keys are environment-specific (LIVE vs DEMO). For details, see [Trading 212 API Documentation](https://docs.trading212.com/api).
 
+### Standalone bot safety and setup
+
+The repository's `bot.py` is separate from the general-purpose plugin: it uses the current positions and pending-orders endpoints, defaults to the **DEMO** environment and **dry-run**, and requires a manual run. Its GitHub Actions workflow is `workflow_dispatch` only, serializes workflow runs, and uses DEMO credentials in dry-run mode; it has no schedule. Read [BOT_SETUP.md](BOT_SETUP.md) before configuring it. Read-only execution requires the `portfolio` and `orders:read` API scopes; actual market-order submission additionally requires `orders:execute` and explicit opt-ins. Market orders are not idempotent: after an uncertain response, reconcile manually in Trading 212 before retrying. The pre-submit order check cannot prevent a race with manual orders or other clients, so duplicate-order prevention is not guaranteed.
+
 ### Credentials and security
 
 - **Handle with extreme care** — API keys grant access to your Trading 212 account. Set and use them only when you understand the risks. Never paste keys into untrusted chat, shared machines, or public places.
