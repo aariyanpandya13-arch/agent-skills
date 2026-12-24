@@ -1,17 +1,8 @@
-"""Strict, offline pagination reader; it contains no HTTP client or network code.
+"""Offline stub only; no HTTP, credentials or order capability.
 
-Only the three documented demo-equity GET resource identifiers below are
-accepted. The only accepted transport is the exact built-in ``StubTransport``: an
-in-memory reply queue with no network, redirect, or authorization code. A
-custom adapter is rejected. This is an offline prototype boundary, not OS-level
-network isolation or protection against hostile code monkeypatching Python.
-
-Historical pages are accepted only as the exact envelope
-``{"items": [{...}], "nextPagePath": string|null}``; item DTO fields remain
-opaque. Only same-resource origin-form paths with a cursor and optional documented
-limit parameter are supported. Unknown official pagination variants fail closed.
-A complete result means only that the returned cursor chain ended cleanly; it
-is not independently verified against broker-side totals or truncation.
+Not OS isolation. History requires an exact items/nextPagePath envelope and
+same-resource cursor paths. A completed chain does not prove broker completeness,
+freshness or authenticity. See docs/BROKER_DATA.md.
 """
 from __future__ import annotations
 
@@ -22,7 +13,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 
 class Route(str, Enum):
-    DEMO_CURRENT_POSITIONS = "/api/v0/equity/account/positions"
+    DEMO_CURRENT_POSITIONS = "/api/v0/equity/positions"
     DEMO_ACTIVE_ORDERS = "/api/v0/equity/orders"
     DEMO_HISTORICAL_ORDERS = "/api/v0/equity/history/orders"
 
