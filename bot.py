@@ -1,27 +1,17 @@
-"""Fail-closed Trading 212 target-quantity bot.
-
-The bot is restricted to DEMO reads and dry-run mode. Order submission is
-disabled until atomic protective-stop guarantees can be established.
-"""
+"""Fail-closed Trading 212 draft with all broker I/O and execution disabled."""
 
 from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
-
-import requests
-from requests.auth import HTTPBasicAuth
 
 from safety_state import SafetyState
 
-DEMO_BASE_URL = "https://demo.trading212.com/api/v0"
 TICKER = "AAPL_US_EQ"
 TARGET_QTY = Decimal("1.0")
-QUANTITY_PRECISION = Decimal("0.0001")
-REQUEST_TIMEOUT_SECONDS = 10
 ACTIVE_STATUSES = {
     "LOCAL",
     "UNCONFIRMED",
@@ -30,6 +20,7 @@ ACTIVE_STATUSES = {
     "CANCELLING",
     "PARTIALLY_FILLED",
     "REPLACING",
+    "PENDING",
 }
 KNOWN_STATUSES = ACTIVE_STATUSES | {"CANCELLED", "FILLED", "REJECTED", "REPLACED"}
 
@@ -40,14 +31,8 @@ class UnsafeResponseError(ValueError):
 
 @dataclass(frozen=True)
 class Settings:
-    api_key: str = field(repr=False)
-    api_secret: str = field(repr=False)
     environment: str
     dry_run: bool
-
-    @property
-    def base_url(self) -> str:
-        return DEMO_BASE_URL
 
 
 def load_settings(environ: dict[str, str] | None = None) -> Settings:
@@ -58,22 +43,7 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
     dry_value = env.get("T212_DRY_RUN", "true").strip().lower()
     if dry_value not in {"true", "false"}:
         raise ValueError("T212_DRY_RUN must be 'true' or 'false'.")
-    key, secret = env.get("T212_API_KEY", "").strip(), env.get("T212_API_SECRET", "").strip()
-    if not key or not secret:
-        raise ValueError("T212_API_KEY and T212_API_SECRET are required.")
-    return Settings(key, secret, environment, dry_value == "true")
-
-
-def _json_list(response: Any, label: str) -> list[Any]:
-    """Require a successful HTTP response and a JSON list before proceeding."""
-    response.raise_for_status()
-    try:
-        payload = response.json()
-    except (ValueError, requests.exceptions.JSONDecodeError) as exc:
-        raise UnsafeResponseError(f"{label} response was not valid JSON.") from exc
-    if not isinstance(payload, list):
-        raise UnsafeResponseError(f"{label} response must be a JSON list.")
-    return payload
+    return Settings(environment, dry_value == "true")
 
 
 def _decimal_quantity(value: Any, description: str) -> Decimal:
@@ -88,9 +58,10 @@ def _decimal_quantity(value: Any, description: str) -> Decimal:
     return quantity
 
 
-def current_quantity(positions: list[Any], ticker: str) -> Decimal:
-    """Parse the documented nested position schema; reject the whole list on defects."""
-    total = Decimal("0")
+def _position_summary(positions: list[Any], ticker: str) -> tuple[Decimal, bool]:
+    """Validate every returned equity position and summarize ticker plus any holding."""
+    target_quantity = Decimal("0")
+    has_holding = False
     for index, item in enumerate(positions):
         if not isinstance(item, dict):
             raise UnsafeResponseError(f"Position {index} must be an object.")
@@ -105,13 +76,24 @@ def current_quantity(positions: list[Any], ticker: str) -> Decimal:
         quantity = _decimal_quantity(item["quantity"], f"Position {index} quantity")
         if quantity < 0:
             raise UnsafeResponseError(f"Position {index} quantity cannot be negative.")
+        has_holding = has_holding or quantity > 0
         if position_ticker == ticker:
-            total += quantity
-    return total
+            target_quantity += quantity
+    return target_quantity, has_holding
 
 
-def has_active_order(orders: list[Any], ticker: str) -> bool:
-    """Conservatively detect a same-ticker active order, regardless of side."""
+def current_quantity(positions: list[Any], ticker: str) -> Decimal:
+    """Return target ticker quantity after validating all returned equity positions."""
+    return _position_summary(positions, ticker)[0]
+
+
+def has_any_holding(positions: list[Any]) -> bool:
+    """Detect a nonzero holding anywhere in the returned equity positions list."""
+    return _position_summary(positions, "")[1]
+
+
+def has_active_order(orders: list[Any]) -> bool:
+    """Detect any open/pending order in the returned equity orders list."""
     found_active = False
     for index, order in enumerate(orders):
         if not isinstance(order, dict):
@@ -123,20 +105,15 @@ def has_active_order(orders: list[Any], ticker: str) -> bool:
             raise UnsafeResponseError(f"Order {index} has no valid ticker.")
         if not isinstance(status, str) or status not in KNOWN_STATUSES:
             raise UnsafeResponseError(f"Order {index} has an unknown or missing status.")
-        if side not in {"BUY", "SELL"}:
+        if not isinstance(side, str) or side not in {"BUY", "SELL"}:
             raise UnsafeResponseError(f"Order {index} has an unknown or missing side.")
-        if order_ticker == ticker and status in ACTIVE_STATUSES:
+        if status in ACTIVE_STATUSES:
             found_active = True
     return found_active
 
 
-def _get_list(session: Any, url: str, auth: HTTPBasicAuth, label: str) -> list[Any]:
-    response = session.get(url, auth=auth, timeout=REQUEST_TIMEOUT_SECONDS)
-    return _json_list(response, label)
-
-
-def run(environ: dict[str, str] | None = None, session: Any = requests) -> int:
-    """Read demo state and dry-run only; broker order submission is disabled."""
+def run(environ: dict[str, str] | None = None, session: Any = None) -> int:
+    """Validate local configuration only; all broker access and execution are disabled."""
     try:
         settings = load_settings(environ)
         env = os.environ if environ is None else environ
@@ -145,37 +122,19 @@ def run(environ: dict[str, str] | None = None, session: Any = requests) -> int:
         if state["halted"]:
             print(f"SAFE STOP: manual halt is latched: {state['reason']}. Reconcile manually; no automatic retry.", file=sys.stderr)
             return 1
-        auth = HTTPBasicAuth(settings.api_key, settings.api_secret)
-        positions = _get_list(session, f"{settings.base_url}/equity/positions", auth, "Positions")
-        quantity = current_quantity(positions, TICKER)
-        print(f"Current {TICKER} holdings: {quantity} shares")
-        if quantity >= TARGET_QTY:
-            print("Target already met. No order placed.")
-            return 0
-
-        # Always inspect active orders before considering an order. Failures here abort safely.
-        orders = _get_list(session, f"{settings.base_url}/equity/orders", auth, "Orders")
-        if has_active_order(orders, TICKER):
-            print(f"An active order for {TICKER} already exists. No order placed.")
-            return 0
-
-        difference = TARGET_QTY - quantity
-        amount = difference.quantize(QUANTITY_PRECISION, rounding=ROUND_DOWN)
-        if amount <= 0:
-            print("Remaining quantity is below supported precision. No order placed.")
-            return 0
-        payload = {"ticker": TICKER, "quantity": float(amount)}
         if settings.dry_run:
-            print(f"DRY RUN ({settings.environment}): would submit market buy {payload}.")
+            print("SAFE OFFLINE STOP: no broker calls were made; broker holdings and orders "
+                  "were not reconciled. No order was prepared or submitted; execution is "
+                  "disabled for every input.")
             return 0
         safety.record_intent(
-            TICKER, str(amount), "blocked_before_submission",
-            "Order submission is disabled until an atomic protective stop is guaranteed.",
+            TICKER, "0", "blocked_before_submission",
+            "All broker access and order execution are disabled in this draft.",
         )
-        print("SAFE STOP: non-dry-run orders are disabled; no broker POST was sent. "
-              "Manual halt latched; reconcile before any future change.", file=sys.stderr)
+        print("SAFE STOP: broker access and order execution are disabled; no broker call or "
+              "order submission was made. Manual halt latched.", file=sys.stderr)
         return 2
-    except (ValueError, OSError, requests.exceptions.RequestException) as exc:
+    except (ValueError, OSError) as exc:
         print(f"SAFE STOP: {exc}", file=sys.stderr)
         return 1
 
