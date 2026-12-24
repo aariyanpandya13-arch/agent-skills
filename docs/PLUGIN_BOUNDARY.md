@@ -1,6 +1,8 @@
 # Order-capable plugin boundary audit
 
-**Source review status:** I independently verified the citations and source-level findings below against the local archive exported from `/tmp/agent-skills-audit` `FETCH_HEAD` commit `bf5a8563532da8d8651caef2ae04765821b3e31e` (`Draft: add offline docs/BROKER_DATA.md`). This is static review of that snapshot only—not verification of a deployed runtime, active workflows, installed plugin, credentials/scopes, account state, or network controls. No credentials were read; no broker requests or orders were made, and no runtime controls were changed.
+**Source review status:** I independently verified the historical citations and source-level findings below against the local archive exported from `/tmp/agent-skills-audit` `FETCH_HEAD` commit `bf5a8563532da8d8651caef2ae04765821b3e31e` (`Draft: add offline docs/BROKER_DATA.md`). This is static review of that snapshot only—not verification of a deployed runtime, active workflows, installed plugin, credentials/scopes, account state, or network controls. No credentials were read; no broker requests or orders were made, and no runtime controls were changed.
+
+**Current-worktree correction:** the standalone `bot.py` in this worktree has since been changed to offline-only: it has no broker transport and makes no broker reads or writes. The GET/read-only behavior and line-number citations below describe the cited historical archive, not current `bot.py`. This correction does not change the separate plugin's order-capable instructions or establish plugin/runtime containment.
 
 ## Outcome
 
@@ -25,7 +27,7 @@ The Python target bot in this snapshot has no broker write call: it reads demo p
 
 The scan found no distinct `PUT`, `PATCH`, or documented order-replace endpoint in this snapshot. The skill does mention `REPLACING`/`REPLACED` statuses (`.../SKILL.md:291, 296-297`), but those statuses alone do not establish a replace route. That absence is not proof that other API versions, remote services, or deployment-specific tools lack one.
 
-## What the standalone bot does—and does not—protect
+## Historical standalone-bot behavior in the cited archive (not current code)
 
 - `bot.py:20, 48-64` hard-codes the demo URL and rejects `T212_ENV` values other than `demo`; `bot.py:133-135, 149, 157` makes only `session.get` calls for positions and active orders.
 - `bot.py:167-177` computes a prospective payload, reports it in dry-run, and in non-dry-run records `blocked_before_submission` then returns without a broker POST. This blocks this code path only; the plugin's shell/API instructions never call `bot.py`.
@@ -37,9 +39,9 @@ The scan found no distinct `PUT`, `PATCH`, or documented order-replace endpoint 
 
 1. **Preserve manual trading.** Make no change to the user's Trading 212 app, account, existing sessions, or manual demo activity. Contain only the plugin/automation worker. Keep the manual app on the user's separate, normally controlled device/session; do not put its cookies, keychain, or trading credential in the plugin worker. Manual app use remains independent of this repository's bot.
 2. **Remove the plugin worker's write authority at the boundary.** Prefer no broker credentials and default-deny network egress from the plugin process and every child process. Apply OS/container/VM network policy outside the agent (including IPv4/IPv6, DNS, proxy and redirect routes); do not rely on prompts, shell aliases, environment flags, or disabling the bot. If an agent tool can call a remote helper with credentials or broker access, remove that route too. A process with neither credential nor route cannot send a broker request from that boundary.
-3. **If read-only broker data is later required**, use a separate, least-privilege credential restricted by the broker to read-only scopes (the repo's `BOT_SETUP.md:16-21` names portfolio and `orders:read` for the bot's reads). Verify the granted scopes at the broker/account configuration; do not assume a key, `demo` hostname, or UI convention is read-only. Never expose a user's trading key or derived `T212_AUTH_HEADER` to the plugin. If genuinely write-denying scopes cannot be verified, use offline fixtures or keep the worker without broker access.
+3. **If read-only broker data is later required**, use a separate, least-privilege credential restricted by the broker to read-only scopes and verify the granted scopes at the broker/account configuration; do not assume a key, `demo` hostname, or UI convention is read-only. The older `BOT_SETUP.md` in the cited archive listed portfolio and `orders:read` for bot reads; that advice is obsolete for the current offline-only bot, which has no broker-data requirement. Never expose a user's trading key or derived `T212_AUTH_HEADER` to the plugin. If genuinely write-denying scopes cannot be verified, use offline fixtures or keep the worker without broker access.
 4. **Keep network allowlisting in its proper role.** A host allowlist, demo-only DNS name, or proxy may reduce destinations, but it does not distinguish GET from POST/DELETE to the same host, and hostname rules do not prove which account a credential controls. Do not present network filtering alone as an account-level write prohibition. For a no-write guarantee, combine no trading credentials / verified broker-side read-only authority with a mandatory external policy that the plugin cannot override.
-5. **Keep layers independent.** Maintain the Python bot's demo/read-only/blocked behavior, but regard it as one client, not the enforcement point for the plugin. Keep any offline research and static checks labelled as source checks; do not authorize autonomous orders from passing tests.
+5. **Keep layers independent.** Maintain the Python bot's offline-only/no-order behavior, but regard it as one local program, not the enforcement point for the plugin. Keep any offline research and static checks labelled as source checks; do not authorize autonomous orders from passing tests.
 
 ## Verification before claiming containment
 
