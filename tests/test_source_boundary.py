@@ -19,12 +19,10 @@ BOT_SOURCE = Path(__file__).resolve().parents[1] / "bot.py"
 EXPECTED_IMPORTS = {
     ("import", None, 0, (("os", None),)),
     ("import", None, 0, (("sys", None),)),
-    ("import", None, 0, (("requests", None),)),
     ("from", "__future__", 0, (("annotations", None),)),
-    ("from", "dataclasses", 0, (("dataclass", None), ("field", None))),
-    ("from", "decimal", 0, (("Decimal", None), ("InvalidOperation", None), ("ROUND_DOWN", None))),
+    ("from", "dataclasses", 0, (("dataclass", None),)),
+    ("from", "decimal", 0, (("Decimal", None), ("InvalidOperation", None))),
     ("from", "typing", 0, (("Any", None),)),
-    ("from", "requests.auth", 0, (("HTTPBasicAuth", None),)),
     ("from", "safety_state", 0, (("SafetyState", None),)),
 }
 
@@ -54,7 +52,7 @@ class TestStandaloneBotSourceBoundary(unittest.TestCase):
         aliased = ast.parse("import requests as http").body[0]
         self.assertNotIn(import_signature(aliased), EXPECTED_IMPORTS)
 
-    def test_only_direct_session_transport_call_is_the_reviewed_get_helper(self):
+    def test_bot_has_no_session_transport_calls(self):
         parents = {
             child: node
             for node in ast.walk(self.tree)
@@ -72,7 +70,7 @@ class TestStandaloneBotSourceBoundary(unittest.TestCase):
                 function_name = parent.name if parent is not None else None
                 session_calls.append((function_name, node.func.attr.lower()))
 
-        self.assertEqual(session_calls, [("_get_list", "get")])
+        self.assertEqual(session_calls, [])
 
     def test_no_direct_known_write_or_raw_transport_calls(self):
         forbidden_methods = {

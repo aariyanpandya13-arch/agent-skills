@@ -1,122 +1,66 @@
-import ast
-import json
-import os
-from pathlib import Path
-import stat
-import tempfile
 import unittest
-from decimal import Decimal
-from unittest.mock import patch
 
-import requests
-import bot
-from safety_state import SafetyState, StateError
-from test_support import BASE_ENV, FakeSession, Response, RunHarness, order, position, start_network_guards, stop_network_guards
+from test_support import BASE_ENV, RunHarness, start_network_guards, stop_network_guards
+
 
 def setUpModule():
     start_network_guards()
 
+
 def tearDownModule():
     stop_network_guards()
 
+
+class ForbiddenBroker:
+    def __getattr__(self, name):
+        raise AssertionError(f"unexpected broker access: {name}")
+
+
 class TestDemoRun(RunHarness):
-        def test_real_requests_session_cannot_submit_and_source_has_no_order_route(self):
-            class MemoryAdapter(requests.adapters.BaseAdapter):
-                def __init__(self):
-                    self.methods = []
+    def test_all_run_modes_make_no_broker_calls(self):
+        cases = [("dry", BASE_ENV | {"T212_DRY_RUN": "true"}, 0),
+                 ("blocked", BASE_ENV | {"T212_DRY_RUN": "false"}, 2)]
+        for label, env, expected in cases:
+            with self.subTest(mode=label):
+                result, stdout, stderr = self.run_quietly(ForbiddenBroker(), env)
+                self.assertEqual(result, expected)
+                self.assertNotIn("would submit", stdout + stderr)
+                self.assertNotIn("order ready", (stdout + stderr).lower())
 
-                def send(self, request, **kwargs):
-                    self.methods.append(request.method)
-                    if request.method != "GET":
-                        raise AssertionError(f"blocked request method: {request.method}")
-                    response = requests.Response()
-                    response.status_code = 200
-                    response.headers["Content-Type"] = "application/json"
-                    response.url = request.url
-                    response.request = request
-                    payload = []
-                    response._content = json.dumps(payload).encode("utf-8")
-                    return response
+    def test_stdout_never_claims_account_wide_reconciliation_or_clean_state(self):
+        result, stdout, _ = self.run_quietly(ForbiddenBroker())
+        self.assertEqual(result, 0)
+        self.assertIn("SAFE OFFLINE STOP", stdout)
+        self.assertIn("no broker calls were made", stdout)
+        self.assertIn("were not reconciled", stdout)
+        self.assertIn("No order was prepared or submitted", stdout)
+        for unsupported_claim in ("holdings were verified", "orders were verified",
+                                  "account-wide reconciliation complete", "no holdings found",
+                                  "no open orders found", "would submit"):
+            self.assertNotIn(unsupported_claim, stdout.lower())
 
-                def close(self):
-                    pass
+    def test_live_and_malformed_configuration_stop_without_broker_access(self):
+        for env in (BASE_ENV | {"T212_ENV": "live"},
+                    BASE_ENV | {"T212_DRY_RUN": "sometimes"}):
+            with self.subTest(env=env):
+                result, _, stderr = self.run_quietly(ForbiddenBroker(), env)
+                self.assertEqual(result, 1)
+                self.assertIn("SAFE STOP", stderr)
 
-            with tempfile.TemporaryDirectory() as state_dir:
-                session = requests.Session()
-                adapter = MemoryAdapter()
-                session.mount(bot.DEMO_BASE_URL, adapter)
-                original_send = requests.sessions.Session.send
+    def test_run_never_reads_credentials_even_when_access_raises(self):
+        class CredentialReadTrap(dict):
+            def get(self, key, *args, **kwargs):
+                if key in {"T212_API_KEY", "T212_API_SECRET"}:
+                    raise AssertionError(f"credential access attempted: {key}")
+                return super().get(key, *args, **kwargs)
 
-                def deny_non_get(instance, request, **kwargs):
-                    if request.method != "GET":
-                        raise AssertionError(f"global network guard blocked {request.method}")
-                    return original_send(instance, request, **kwargs)
+            def __getitem__(self, key):
+                if key in {"T212_API_KEY", "T212_API_SECRET"}:
+                    raise AssertionError(f"credential access attempted: {key}")
+                return super().__getitem__(key)
 
-                env = BASE_ENV | {"T212_DRY_RUN": "false", "T212_STATE_DIR": state_dir}
-                with patch.object(requests.sessions.Session, "send", autospec=True,
-                                  side_effect=deny_non_get), \
-                     patch.object(requests.sessions.Session, "post", autospec=True,
-                                  side_effect=AssertionError("Session.post forbidden")), \
-                     patch("requests.post", side_effect=AssertionError("requests.post forbidden")):
-                    result, _, _ = self.run_quietly(session, env)
-                session.close()
-                self.assertEqual(result, 2)
-                self.assertEqual(adapter.methods, ["GET", "GET"])
-
-            source = Path(bot.__file__).read_text(encoding="utf-8")
-            self.assertNotIn("/equity/orders/market", source)
-            self.assertNotIn("session.post", source)
-            tree = ast.parse(source)
-            post_calls = [node for node in ast.walk(tree)
-                          if isinstance(node, ast.Call)
-                          and isinstance(node.func, ast.Attribute)
-                          and node.func.attr.lower() == "post"]
-            self.assertEqual(post_calls, [])
-
-        def test_api_credentials_are_hidden_from_repr_and_captured_streams(self):
-            key, secret = "key-SENTINEL-private", "secret-SENTINEL-private"
-            env = BASE_ENV | {"T212_API_KEY": key, "T212_API_SECRET": secret}
-            settings = bot.load_settings(env)
-            self.assertNotIn(key, repr(settings))
-            self.assertNotIn(secret, repr(settings))
-            result, stdout, stderr = self.run_quietly(FakeSession([], []), env)
-            self.assertEqual(result, 0)
-            self.assertNotIn(key, stdout + stderr)
-            self.assertNotIn(secret, stdout + stderr)
-
-        def test_urls_auth_and_timeout_use_documented_demo_endpoints(self):
-            session = FakeSession([], [])
-            result, _, _ = self.run_quietly(session)
-            self.assertEqual(result, 0)
-            self.assertEqual([c[0] for c in session.get_calls], [
-                f"{bot.DEMO_BASE_URL}/equity/positions",
-                f"{bot.DEMO_BASE_URL}/equity/orders",
-            ])
-            for _, kwargs in session.get_calls:
-                self.assertEqual(kwargs["timeout"], bot.REQUEST_TIMEOUT_SECONDS)
-                self.assertIsInstance(kwargs["auth"], requests.auth.HTTPBasicAuth)
-                self.assertEqual(kwargs["auth"].username, "test-key")
-                self.assertEqual(kwargs["auth"].password, "test-secret")
-
-        def test_demo_dry_run_reports_would_submit_without_post(self):
-            session = FakeSession([], [])
-            result, stdout, _ = self.run_quietly(session)
-            self.assertEqual(result, 0)
-            self.assertIn("DRY RUN (demo)", stdout)
-            self.assertEqual(session.post_calls, [])
-
-        def test_any_same_ticker_active_buy_or_sell_blocks_order(self):
-            for side in ("BUY", "SELL"):
-                session = FakeSession([], [order(side=side)])
-                result, stdout, _ = self.run_quietly(session)
-                with self.subTest(side=side):
-                    self.assertEqual(result, 0)
-                    self.assertIn("active order", stdout)
-                    self.assertEqual(session.post_calls, [])
-
-        def test_holdings_at_or_above_target_do_not_fetch_orders_or_submit(self):
-            session = FakeSession([position(quantity=1)], [])
-            result, _, _ = self.run_quietly(session)
-            self.assertEqual(result, 0)
-            self.assertEqual(len(session.get_calls), 1)
-            self.assertEqual(session.post_calls, [])
+        env = CredentialReadTrap({"T212_ENV": "demo", "T212_DRY_RUN": "true"})
+        result, stdout, stderr = self.run_quietly(ForbiddenBroker(), env)
+        self.assertEqual(result, 0)
+        self.assertIn("SAFE OFFLINE STOP", stdout)
+        self.assertEqual(stderr, "")

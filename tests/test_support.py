@@ -26,7 +26,7 @@ def stop_network_guards():
         guard.stop()
     _NETWORK_GUARDS.clear()
 
-BASE_ENV = {"T212_API_KEY": "test-key", "T212_API_SECRET": "test-secret"}
+BASE_ENV = {"T212_ENV": "demo"}
 
 def position(ticker="AAPL_US_EQ", quantity=0):
     return {"instrument": {"ticker": ticker}, "quantity": quantity}
