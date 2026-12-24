@@ -4,9 +4,15 @@
 
 Static review of `aariyanpandya13-arch/agent-skills`, branch `review/demo-safety-research-20261222`, published HEAD `52ccbf631ab59f0de550ba6d0838c63c979e4759` (24 Dec 2026). Reviewed `docs/ACCEPTANCE_CHECKLIST*.md`, `docs/OFFICIAL_BROKER_EVIDENCE.md`, `docs/PLUGIN_BOUNDARY.md`, `.github/workflows/trade.yml`, and `bot.py`. No credentials, broker/runtime access, orders, source edits or push were made.
 
-**Not ready for autonomous demo trading.** `bot.py` only GETs demo positions/orders; even with `T212_DRY_RUN=false` it records a blocked intent and exits without POSTing. The branch workflow is manual (`workflow_dispatch`), read-only and runs mocked tests—not the bot. Neither proves deployment or external write prevention. Acceptance: Stage 0 user decision/open; Stage 1 doc/code only/open; Stages 2–3 blocked/open; Stage 4 blocked/not authorized.
+**Not ready for autonomous demo trading.** This paragraph and the gap matrix below describe the cited published HEAD, not the current worktree.
 
-## Prioritized gap matrix
+### Current worktree addendum (offline-only bot)
+
+The current standalone `bot.py` has no broker transport: it makes no broker reads or writes and has no order-submission path. With `T212_DRY_RUN=false`, it records a local zero-quantity blocked intent and halts; it does not fetch broker state. Thus current holdings/orders are unknown, and the account-wide holdings/order policy remains provisional and unconfirmed—not implemented as an operational gate. The separate order-capable plugin and deployment/network boundaries remain outside this bot and unverified; the external broker and independent witness evidence required for any later acceptance remain outstanding. Offline tests or this source change do not establish account-wide safety or plugin containment.
+
+The archival branch workflow statement below is specific to the cited published revision. Current-worktree verification has not established deployment or external write prevention. The historical acceptance disposition was: Stage 0 user decision/open; Stage 1 doc/code only/open; Stages 2–3 blocked/open; Stage 4 blocked/not authorized.
+
+## Prioritized gap matrix (historical published HEAD)
 
 | Priority / owner | Remaining blocker | Action and closure evidence |
 |---|---|---|
