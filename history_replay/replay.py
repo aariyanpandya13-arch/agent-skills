@@ -1,6 +1,7 @@
 """Offline synthetic replay only, never broker reconciliation or order authority.
 Caller claims of identity, source, provenance, completeness, and sequence integrity
-are not proved. No API/network/credentials; no fees, currency, splits, or transfers.
+are not proved. Identifiers are matched as exact strings; aliases are not canonicalized.
+No API/network/credentials; no fees, currency, splits, or transfers.
 """
 from datetime import datetime, timedelta, timezone
 from decimal import Context, Decimal, localcontext
@@ -27,6 +28,11 @@ def _valid_qty(q):
         return False
     t = q.as_tuple()
     return len(t.digits) <= _MAX_DIGITS and abs(t.exponent) <= _MAX_EXP
+
+
+def _valid_ticker(ticker):
+    # Outer whitespace can alias a real symbol after a source/parser trims it.
+    return type(ticker) is str and bool(ticker.strip()) and ticker == ticker.strip()
 
 
 def replay(data: ReplayInput) -> ReplayReport:
@@ -74,7 +80,7 @@ def _replay(data):
     start, end = {}, {}
     for records, dest, label in ((data.opening_inventory, start, "opening"), (data.ending_inventory, end, "ending")):
         for p in records:
-            if type(p) is not OpeningPosition or type(p.ticker) is not str or not p.ticker.strip() or not _valid_qty(p.quantity):
+            if type(p) is not OpeningPosition or not _valid_ticker(p.ticker) or not _valid_qty(p.quantity):
                 add("invalid_" + label + "_position", label.title() + " positions need ticker and bounded non-negative Decimal quantity.")
                 continue
             if p.ticker in dest:
@@ -93,18 +99,20 @@ def _replay(data):
         if type(f) is not LedgerFill:
             add("invalid_fill", "Every history record must be an exact LedgerFill.")
             continue
-        if type(f.trade_id) is not str or not f.trade_id.strip():
-            add("invalid_trade_id", "Every fill requires a non-empty trade ID.")
-        elif f.trade_id in ids:
-            add("duplicate_trade_id", "History contains a duplicate trade ID.")
-        ids.add(f.trade_id)
+        if (type(f.trade_id) is not str or not f.trade_id.strip() or
+                f.trade_id != f.trade_id.strip()):
+            add("invalid_trade_id", "Every fill requires a non-empty, unpadded trade ID.")
+        else:
+            if f.trade_id in ids:
+                add("duplicate_trade_id", "History contains a duplicate trade ID.")
+            ids.add(f.trade_id)
         if type(f.sequence) is not int or f.sequence < 1:
             add("invalid_sequence", "Fill sequence must be a positive integer.")
         else:
             if prev_seq is not None and f.sequence != prev_seq + 1:
                 add("sequence_gap_or_order", "Fill sequence is not contiguous and ordered.")
             prev_seq = f.sequence
-        if type(f.ticker) is not str or not f.ticker.strip():
+        if not _valid_ticker(f.ticker):
             add("invalid_fill_ticker", "Every fill requires a ticker.")
         elif f.ticker not in start:
             add("unanchored_inventory", "Every traded ticker needs an explicit opening holding, including zero.")
