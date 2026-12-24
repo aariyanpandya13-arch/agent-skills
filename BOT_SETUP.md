@@ -1,46 +1,32 @@
-# Trading 212 target-quantity bot setup
+# Standalone bot setup and limitations
 
-This document covers only `bot.py`, the small AAPL quantity example in this repository. The bot is deliberately **demo-only** and read-only: it can call `GET /api/v0/equity/positions` and `GET /api/v0/equity/orders`; it contains no broker order-submission request.
+This document covers only `bot.py`, the small AAPL example in this repository. The standalone program is **offline-only**: it has no broker transport, makes no API reads or writes, and has no order-submission path. It does not discover or reconcile account holdings or open orders. **It requires no API key, API secret, or other broker credentials, and does not read credential environment variables.** This is not proof of plugin containment, network isolation of other processes, or an account-wide safety policy.
 
-## Safety behavior
+## Current behavior
 
-- `T212_ENV` defaults to `demo`; every other value, including `live`, is rejected before any API request. There is no live URL or live-trading opt-in in `bot.py`.
-- `T212_DRY_RUN` defaults to `true`. Dry-run reads demo positions/orders and prints a proposed quantity; it never sends a POST.
-- A non-dry-run invocation is blocked and records `blocked_before_submission` only if the read-only snapshot shows an unmet target and no active order. If the target is already met or an active order exists, execution returns earlier without writing an intent. **No broker POST is sent in any case.**
-- For local use, the advisory halt/intent file defaults to `~/.local/state/trading212-bot/state.json`; `T212_STATE_DIR` can point elsewhere. Directory/file permissions are restricted and writes are atomic. Missing state means no halt; corrupt, malformed, symlinked, wrongly owned, or overly permissive state stops execution.
-- This is not durable or shared safety state. GitHub-hosted runners are ephemeral: local state is discarded between workflow runs. It is advisory and can be bypassed by changing `T212_STATE_DIR` or deleting/replacing the file; missing state explicitly means no halt. There is no tamper-proofing, shared lock, or guarantee that a halt survives. Do not rely on it as an enforcement boundary.
-- The bot never submits orders, so there is no automatic retry path. The ledger can represent `submitted` and `unknown` for safety-state validation, but the bot has no submission path to produce those states. No reset or recovery guarantee is made; reconcile directly in Trading 212 before any operator-managed state change.
-- GitHub Actions runs only on manual `workflow_dispatch` and only executes mocked, network-disabled unit tests. It has no credentials, does not run `bot.py`, and makes no broker requests.
-- Never put credentials in source, logs, chat, or committed files. Credentials are not needed for tests or the workflow.
+- `T212_ENV` defaults to `demo`; every other value, including `live`, is rejected by local configuration validation. The setting does not select a broker URL because the program makes no broker connections.
+- `T212_DRY_RUN` defaults to `true`. In this mode it prints an explicit offline-stop message and says broker holdings/orders were not reconciled. It prepares no order.
+- If `T212_DRY_RUN=false`, execution is still disabled. The program writes a local `blocked_before_submission` intent with quantity `0`, latches a halt, prints a stop message, and exits nonzero. It does not inspect holdings or orders first. There is no automatic retry or broker access in either mode.
+- The advisory halt/intent file defaults to `~/.local/state/trading212-bot/state.json`; `T212_STATE_DIR` can point elsewhere. Directory/file permissions are restricted and writes are atomic. Missing state means no halt; corrupt, malformed, symlinked, wrongly owned, or overly permissive state stops execution.
+- This state is local and advisory, not durable or shared. It can be bypassed by changing `T212_STATE_DIR` or deleting/replacing the file; missing state explicitly means no halt. There is no tamper-proofing, shared lock, or guarantee that a halt survives. Do not rely on it as an enforcement boundary.
+- GitHub Actions runs only on manual `workflow_dispatch` and executes offline unit tests; it has no credentials, does not run `bot.py`, and makes no broker requests.
 
-## API key scopes
+## Local offline run
 
-For a read-only dry run, use demo credentials with the **portfolio** scope (positions) and **orders:read** (active orders). Grant only scopes needed. The bot authenticates with HTTP Basic Auth. Refer to Trading 212's current docs:
-
-- [Open positions](https://docs.trading212.com/api/positions/getpositions.md)
-- [Pending orders](https://docs.trading212.com/api/orders/orders.md)
-
-## Local dry-run
-
-Install Python 3.11+ and `requests`, then set demo credentials in your shell without saving them in the repository. This optional manual run makes read-only demo API requests; the CI workflow deliberately does not run it:
+No API key, secret, `requests` dependency, or network setup is needed. Run the program with the defaults: it validates local settings and prints the offline-stop message. To test the blocked non-dry-run path, use a temporary state directory so the halt does not affect your normal local state:
 
 ```bash
-python -m pip install requests
-export T212_API_KEY='your-demo-key'
-export T212_API_SECRET='your-demo-secret'
-export T212_ENV=demo
-export T212_DRY_RUN=true
-python bot.py
+T212_STATE_DIR="$(mktemp -d)" T212_DRY_RUN=false python bot.py
 ```
 
-Run the network-free mocked unit tests with:
+Run the offline unit tests with:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-The tests use fake sessions/responses or a real `requests.Session` with an in-memory adapter, and globally deny socket connections. They do not contact Trading 212 or place trades.
+The run tests inject a forbidden broker adapter and assert it is not accessed; AST tripwires check the current import/transport surface. The suite does not contact Trading 212 or place trades. These tests are source/test evidence only, not a security boundary against indirect or external network paths.
 
-## Failure behavior
+## What is not established
 
-The bot requires successful HTTP status checks, bounded request timeouts, JSON-list responses, the documented nested `instrument.ticker` and numeric `quantity` position schema, and recognizable order ticker/status/side fields. Missing, malformed, unknown, timed-out, or failed API data stops the run. Quantities are rounded down to four decimal places; an amount below that precision is skipped. No bot invocation submits an order; protective-stop guarantees are not implemented, so order execution remains deliberately blocked.
+The offline bot does not read actual broker positions or orders, so it cannot determine whether the target is met, whether any other holding exists, or whether open/pending/unknown orders or manual activity are present. The account-wide policy remains unconfirmed and is not implemented as an operational gate. No witness or external broker guarantee has been demonstrated. The separate order-capable plugin and deployed runtime/network controls remain outside this program; do not infer containment or readiness for autonomous demo/live trading from this bot or its tests.
