@@ -57,6 +57,30 @@ class HistoryReplayTests(unittest.TestCase):
         self.assertTrue(r.consistent)
 
 
+    def test_padded_ticker_alias_cannot_hide_duplicate_position(self):
+        t = datetime(2026, 12, 20, 9, tzinfo=UTC)
+        fs = (fill("a", 1, t, "SELL", 1, ticker="ABC"),
+              fill("b", 2, t, "SELL", 1, ticker="ABC "))
+        report = replay(inp(
+            opening=(OpeningPosition("ABC", D(1)), OpeningPosition("ABC ", D(1))),
+            fills=fs,
+            ending=(),
+        ))
+        self.assertFalse(report.consistent)
+        self.assertIn("invalid_opening_position", {d.code for d in report.discrepancies})
+        self.assertEqual((), report.computed_ending)
+
+
+    def test_padded_trade_identity_fails_closed(self):
+        t = datetime(2026, 12, 20, 9, tzinfo=UTC)
+        fs = (fill("same-id", 1, t, "BUY", 1),
+              fill(" same-id ", 2, t, "SELL", 1))
+        report = replay(inp(fills=fs, ending=(OpeningPosition("ABC", D(10)),)))
+        self.assertFalse(report.consistent)
+        self.assertIn("invalid_trade_id", {d.code for d in report.discrepancies})
+        self.assertEqual((), report.computed_ending)
+
+
     def test_incomplete_pages_and_sequence_fail_closed(self):
         x = inp()
         self.assertIn("incomplete_history_pages", self.codes(replace(x, all_pages_complete=False)))
