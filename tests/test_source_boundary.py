@@ -23,6 +23,7 @@ EXPECTED_IMPORTS = {
     ("from", "dataclasses", 0, (("dataclass", None),)),
     ("from", "decimal", 0, (("Decimal", None), ("InvalidOperation", None))),
     ("from", "typing", 0, (("Any", None),)),
+    ("from", "operator_latch", 0, (("OperatorLatch", None),)),
     ("from", "safety_state", 0, (("SafetyState", None),)),
 }
 
