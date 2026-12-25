@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from operator_latch import OperatorLatch
 from safety_state import SafetyState
 
 TICKER = "AAPL_US_EQ"
@@ -121,6 +122,12 @@ def run(environ: dict[str, str] | None = None, session: Any = None) -> int:
         state = safety.load()
         if state["halted"]:
             print(f"SAFE STOP: manual halt is latched: {state['reason']}. Reconcile manually; no automatic retry.", file=sys.stderr)
+            return 1
+        # The local operator latch is only an additional veto. A missing latch
+        # never grants permission; execution remains disabled below for all inputs.
+        if OperatorLatch(safety.directory).must_stop():
+            print("SAFE STOP: operator stop veto is latched or its state is unavailable/unsafe; "
+                  "no broker call or order submission was made.", file=sys.stderr)
             return 1
         if settings.dry_run:
             print("SAFE OFFLINE STOP: no broker calls were made; broker holdings and orders "
