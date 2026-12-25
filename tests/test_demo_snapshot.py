@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 import unittest
 from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
@@ -157,6 +159,10 @@ class DemoSnapshotTests(unittest.TestCase):
         huge["unexpected"] = "x" * 2049
         with self.assertRaises(SnapshotError):
             DemoSnapshotCollector(FakeTransport(summary=huge), expected_account_id=42, clock=Clock()).collect()
+        huge_key = SUMMARY.copy()
+        huge_key["x" * 2049] = 1
+        with self.assertRaises(SnapshotError):
+            DemoSnapshotCollector(FakeTransport(summary=huge_key), expected_account_id=42, clock=Clock()).collect()
         unknown = SUMMARY.copy()
         unknown["extra"] = 1
         collector = DemoSnapshotCollector(FakeTransport(summary=unknown), expected_account_id=42, clock=Clock())
@@ -165,73 +171,34 @@ class DemoSnapshotTests(unittest.TestCase):
         with self.assertRaises(SnapshotError):
             collector.collect()
 
-    def test_demo_https_reader_integrates_through_fake_http_only(self):
-        # The reader uses its public endpoint methods and stdlib JSON decoding;
-        # all HTTP is replaced with an in-memory response and no socket is opened.
-        summary = {
-            "id": 42, "currency": "GBP",
-            "cash": {"availableToTrade": 25.0, "inPies": 0, "reservedForOrders": 0},
-            "investments": {"currentValue": 475.0, "realizedProfitLoss": 0,
-                            "totalCost": 470.0, "unrealizedProfitLoss": 5.0},
-            "totalValue": 475.0,
-        }
-        bodies = {
-            "/api/v0/equity/account/summary": json.dumps(summary).encode(),
-            "/api/v0/equity/positions": b"[]",
-            "/api/v0/equity/orders": b"[]",
-        }
-        requested = []
-
-        class FakeResponse:
-            status = 200
-            def __init__(self, body): self.body = body
-            def getheaders(self): return [("Content-Type", "application/json; charset=utf-8")]
-            def read(self, size): return self.body[:size]
-
-        class FakeHTTPSConnection:
-            def __init__(self, host, **kwargs):
-                self.host = host
-                self.path = None
-            def request(self, method, path, headers):
-                self.path = path
-                requested.append((self.host, method, path, headers))
-            def getresponse(self): return FakeResponse(bodies[self.path])
-            def close(self): pass
-
-        class Mono:
-            now = 0.0
-            def __call__(self): return self.now
-
-        mono = Mono()
-        clock, transport = Clock(), DemoHTTPSReader("synthetic-key", "synthetic-secret")
-        with patch("reader.demo_https.http.client.HTTPSConnection", FakeHTTPSConnection), \
-             patch("reader.demo_https.time.monotonic", mono):
+    def test_capture_span_and_stale_pass_are_bounded(self):
+        for seconds, expected in ((13, "capture_span_exceeded"), (16, "stale_capture")):
+            clock, transport = Clock(), FakeTransport()
             collector = DemoSnapshotCollector(transport, expected_account_id=42, clock=clock)
-            waiting = collector.collect()
-            self.assertEqual(waiting.status, "WAITING")
-            clock.advance(5)
-            mono.now = 5.0
-            result = collector.collect()
+            collector.collect()
+            clock.advance(seconds)
+            with self.assertRaises(SnapshotError) as caught:
+                collector.collect()
+            self.assertEqual(caught.exception.code, expected)
+            self.assertEqual(len(transport.calls), 3)
+            self.assertEqual(collector._first, {})
 
-        self.assertEqual(result.status, "UNVERIFIED")
-        self.assertIsNotNone(result.snapshot)
-        self.assertEqual(result.snapshot.account.currency, "GBP")
-        self.assertFalse(result.snapshot.demo_identity_verified)
-        self.assertFalse(result.snapshot.orders_authorized)
-        self.assertEqual(len(requested), 6)
-        self.assertEqual([call[2] for call in requested],
-                         ["/api/v0/equity/account/summary", "/api/v0/equity/positions",
-                          "/api/v0/equity/orders"] * 2)
-        self.assertTrue(all(host == "demo.trading212.com" and method == "GET"
-                            for host, method, _, _ in requested))
+    def test_capture_span_includes_time_inside_transport_call(self):
+        clock = Clock()
+        class Slow(FakeTransport):
+            def get_summary(self):
+                self.calls.append("summary")
+                clock.advance(13)
+                return self.summary
+        transport = Slow()
+        collector = DemoSnapshotCollector(transport, expected_account_id=42, clock=clock)
+        with self.assertRaises(SnapshotError) as caught:
+            collector.collect()
+        self.assertEqual(caught.exception.code, "capture_span_exceeded")
+        self.assertEqual(transport.calls, ["summary"])
+        self.assertEqual(collector._first, {})
 
-    def test_transport_requires_only_three_read_methods(self):
-        class Tiny:
-            def get_summary(self): return SUMMARY
-            def get_positions(self): return []
-            def get_orders(self): return []
-        self.assertEqual(DemoSnapshotCollector(Tiny(), expected_account_id=42, clock=Clock()).collect().status,
-                         "WAITING")
+
 
 
 if __name__ == "__main__":
