@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import http.client
 import json
-import math
+from decimal import Decimal, InvalidOperation
 import ssl
 import threading
 import time
@@ -20,6 +20,14 @@ _PATHS = {
 _TIMEOUT_MAX = 10.0
 _MAX_RESPONSE_BYTES = 1_048_576
 _MAX_CREDENTIAL_CHARS = 512
+_MAX_JSON_NUMBER_CHARS = 128
+_MAX_JSON_SIGNIFICANT_DIGITS = 38
+_MAX_JSON_EXPONENT = 308
+
+# Conservatively throttle every reader in this process together. No account or
+# credential identifiers are retained; this state is memory-only.
+_RATE_LIMIT_LOCK = threading.Lock()
+_LAST_STARTED_BY_ENDPOINT: dict[str, float] = {}
 
 
 class DemoHTTPSReadError(RuntimeError):
@@ -55,10 +63,29 @@ def _reject_constant(_value: str) -> None:
     raise ValueError("non-finite JSON number")
 
 
-def _finite_float(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number):
+def _bounded_integer(value: str) -> int:
+    # Integer tokens remain exact Python ints for IDs and counters. Bound their
+    # lexical size before conversion; no float round-trip is involved.
+    if len(value) > _MAX_JSON_NUMBER_CHARS or len(value.lstrip("-")) > _MAX_JSON_SIGNIFICANT_DIGITS:
+        raise ValueError("JSON integer outside bounded size")
+    return int(value)
+
+
+def _finite_decimal(value: str) -> Decimal:
+    # Fraction/exponent forms remain exact; cap token, coefficient, and exponent
+    # so hostile numeric literals cannot create unbounded numeric objects.
+    if len(value) > _MAX_JSON_NUMBER_CHARS:
+        raise ValueError("JSON number token outside bounded size")
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
+        raise ValueError("invalid JSON number") from None
+    if not number.is_finite():
         raise ValueError("non-finite JSON number")
+    parts = number.as_tuple()
+    if (len(parts.digits) > _MAX_JSON_SIGNIFICANT_DIGITS or
+            abs(parts.exponent) > _MAX_JSON_EXPONENT):
+        raise ValueError("JSON number outside bounded size")
     return number
 
 
@@ -70,7 +97,7 @@ class DemoHTTPSReader:
     proxy, redirect, or HTTP-method overrides.
     """
 
-    __slots__ = ("_authorization", "_timeout", "_last_started", "_lock")
+    __slots__ = ("_authorization", "_timeout")
 
     def __init__(self, api_key: str, api_secret: str, *, timeout: float = 5.0) -> None:
         if not _credential_ok(api_key, key=True) or not _credential_ok(api_secret, key=False):
@@ -87,8 +114,6 @@ class DemoHTTPSReader:
             raise DemoHTTPSReadError("invalid_credentials") from None
         self._authorization = "Basic " + token
         self._timeout = float(timeout)
-        self._last_started: dict[str, float] = {}
-        self._lock = threading.Lock()
 
     def __repr__(self) -> str:
         return "DemoHTTPSReader(host='demo.trading212.com', read_only=True)"
@@ -107,15 +132,15 @@ class DemoHTTPSReader:
         if endpoint not in _PATHS:
             raise DemoHTTPSReadError("route_not_allowed")
         path, interval, expected = _PATHS[endpoint]
-        with self._lock:
-            # Read the clock while locked too: concurrent callers must not reserve
-            # timestamps out of order if one thread is paused after reading time.
+        with _RATE_LIMIT_LOCK:
+            # Shared process-wide endpoint state avoids instance multiplication.
+            # Read the clock under the lock so reservations remain ordered.
             now = time.monotonic()
-            previous = self._last_started.get(endpoint)
+            previous = _LAST_STARTED_BY_ENDPOINT.get(endpoint)
             if previous is not None and now - previous < interval:
                 raise DemoHTTPSReadError("rate_limited")
-            # Reserve before any I/O so every attempt, including failures, counts.
-            self._last_started[endpoint] = now
+            # Reserve before I/O so failures count too; retain no account identity.
+            _LAST_STARTED_BY_ENDPOINT[endpoint] = now
 
         connection: http.client.HTTPSConnection | None = None
         try:
@@ -145,9 +170,9 @@ class DemoHTTPSReader:
                 text = raw.decode("utf-8", errors="strict")
                 payload = json.loads(
                     text, object_pairs_hook=_no_duplicates, parse_constant=_reject_constant,
-                    parse_float=_finite_float,
+                    parse_int=_bounded_integer, parse_float=_finite_decimal,
                 )
-            except (UnicodeError, ValueError, TypeError, RecursionError):
+            except (UnicodeError, ValueError, TypeError, RecursionError, InvalidOperation):
                 raise DemoHTTPSReadError("invalid_json") from None
             if type(payload) is not expected:
                 raise DemoHTTPSReadError("response_schema")
