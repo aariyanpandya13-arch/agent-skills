@@ -1,0 +1,16 @@
+"""Compatibility facade for the read-only DEMO snapshot coordinator.
+
+Implementation is split into ``_snapshot_support`` to keep this public entry
+point small. No transport, account access, or trading is performed here.
+"""
+from ._snapshot_support import (
+    CURRENCIES, GBP, INTERVAL, MAX_NODES, MAX_ROWS, MAX_STRING,
+    ORDER_OPTIONAL, ORDER_REQUIRED, ORIGINS, DemoSnapshotCollector, Progress,
+    Snapshot, SnapshotError,
+)
+
+__all__ = [
+    "CURRENCIES", "GBP", "INTERVAL", "MAX_NODES", "MAX_ROWS", "MAX_STRING",
+    "ORDER_OPTIONAL", "ORDER_REQUIRED", "ORIGINS", "DemoSnapshotCollector",
+    "Progress", "Snapshot", "SnapshotError",
+]

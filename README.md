@@ -85,6 +85,12 @@ export T212_ENV="live"   # optional; default is "live"; use "demo" for paper tra
 
 API keys are environment-specific (LIVE vs DEMO). For details, see [Trading 212 API Documentation](https://docs.trading212.com/api).
 
+### Standalone bot safety and setup
+
+The standalone `bot.py` example is separate from the general-purpose Trading 212 API plugin described above. The **plugin** supports both demo and live API environments and includes order-placement capabilities. The **standalone bot** is currently offline-only: it has no broker transport, makes no broker reads or writes, and cannot submit orders. `T212_ENV=live` is rejected, but the demo setting and offline tests are not enforcement for the separate plugin or an account-wide policy. The offline standalone bot requires no broker credentials and does not read `T212_API_KEY` or `T212_API_SECRET`. See [BOT_SETUP.md](BOT_SETUP.md) for exact behavior and limitations.
+
+The `workflow_dispatch` GitHub Actions workflow runs only mocked, network-disabled unit tests. It has no API credentials, makes no broker requests, and does not run `bot.py`. The bot's optional local halt/intent file is advisory only and is not shared or durable: GitHub-hosted runner state is discarded between runs, and a missing state file means no halt. Do not rely on it as a persistent or tamper-proof control.
+
 ### Credentials and security
 
 - **Handle with extreme care** — API keys grant access to your Trading 212 account. Set and use them only when you understand the risks. Never paste keys into untrusted chat, shared machines, or public places.
