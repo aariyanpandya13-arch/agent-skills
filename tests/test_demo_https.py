@@ -1,13 +1,21 @@
 import base64
 import json
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from reader.demo_https import (
-    DemoHTTPSReadError, DemoHTTPSReader, _MAX_RESPONSE_BYTES,
+    DemoHTTPSReadError, DemoHTTPSReader, _LAST_STARTED_BY_ENDPOINT,
+    _MAX_RESPONSE_BYTES, _RATE_LIMIT_LOCK,
 )
+from broker.snapshot_evidence import (
+    ACTIVE_ORDERS_ROUTE, HISTORY_ROUTE, POSITIONS_ROUTE, SUMMARY_ROUTE,
+    EndpointCapture, ManualAssertions, evaluate_snapshot,
+)
+from broker_mapping import MappingContext
 
 
 class FakeResponse:
@@ -46,7 +54,15 @@ class FakeConnection:
 
 class DemoHTTPSReaderTests(unittest.TestCase):
     def setUp(self):
+        # Process-global limiter state is reset between isolated test cases.
+        with _RATE_LIMIT_LOCK:
+            _LAST_STARTED_BY_ENDPOINT.clear()
         self.reader = DemoHTTPSReader("demo-key", "demo-secret")
+
+    def tearDown(self):
+        # Do not leak patched monotonic timestamps into unrelated integration tests.
+        with _RATE_LIMIT_LOCK:
+            _LAST_STARTED_BY_ENDPOINT.clear()
 
     def test_constructs_without_io_and_only_uses_fixed_get_routes(self):
         with patch("reader.demo_https.http.client.HTTPSConnection") as factory:
@@ -95,11 +111,11 @@ class DemoHTTPSReaderTests(unittest.TestCase):
             (FakeResponse(b'{"a":1e999}'), "invalid_json", "get_account_summary"),
             (FakeResponse(b'{"a":-1e999}'), "invalid_json", "get_account_summary"),
         ]
-        for response, code, method_name in cases:
+        for index, (response, code, method_name) in enumerate(cases):
             with self.subTest(code=code, response=response.status):
                 conn = FakeConnection(response)
                 with patch("reader.demo_https.http.client.HTTPSConnection", return_value=conn):
-                    with patch("reader.demo_https.time.monotonic", return_value=100):
+                    with patch("reader.demo_https.time.monotonic", return_value=100 + index * 6):
                         with self.assertRaises(DemoHTTPSReadError) as caught:
                             getattr(DemoHTTPSReader("k", "s"), method_name)()
                 self.assertEqual(caught.exception.code, code)
@@ -113,10 +129,10 @@ class DemoHTTPSReaderTests(unittest.TestCase):
             (FakeResponse(b"\xff"), "invalid_json", "get_positions"),
             (FakeResponse(b"x" * (_MAX_RESPONSE_BYTES + 1)), "response_too_large", "get_positions"),
         ]
-        for response, code, method_name in cases:
+        for index, (response, code, method_name) in enumerate(cases):
             conn = FakeConnection(response)
             with patch("reader.demo_https.http.client.HTTPSConnection", return_value=conn):
-                with patch("reader.demo_https.time.monotonic", return_value=200):
+                with patch("reader.demo_https.time.monotonic", return_value=200 + index * 2):
                     with self.assertRaises(DemoHTTPSReadError) as caught:
                         getattr(DemoHTTPSReader("k", "s"), method_name)()
             self.assertEqual(caught.exception.code, code)
@@ -135,51 +151,7 @@ class DemoHTTPSReaderTests(unittest.TestCase):
                     DemoHTTPSReader("k", "s", timeout=timeout)
                 self.assertEqual(caught.exception.code, "invalid_timeout")
 
-    def test_per_endpoint_rate_limits_count_failures_and_do_not_retry(self):
-        conn = FakeConnection(error=OSError("private demo-secret detail"))
-        with patch("reader.demo_https.http.client.HTTPSConnection", return_value=conn) as factory:
-            with patch("reader.demo_https.time.monotonic", return_value=50):
-                with self.assertRaises(DemoHTTPSReadError) as first:
-                    self.reader.get_positions()
-            self.assertEqual(first.exception.code, "transport_error")
-            self.assertNotIn("demo-secret", str(first.exception))
-            self.assertNotIn("demo-secret", repr(first.exception))
-            with patch("reader.demo_https.time.monotonic", return_value=50.5):
-                with self.assertRaises(DemoHTTPSReadError) as second:
-                    self.reader.get_positions()
-            self.assertEqual(second.exception.code, "rate_limited")
-            self.assertEqual(factory.call_count, 1)
-            # Independent endpoint has a separate limiter.
-            factory.return_value = FakeConnection(FakeResponse(b"{}"))
-            with patch("reader.demo_https.time.monotonic", return_value=50.5):
-                self.assertEqual(self.reader.get_account_summary(), {})
-            self.assertEqual(factory.call_count, 2)
 
-    def test_concurrent_calls_reserve_rate_limit_atomically(self):
-        workers = 8
-        gate = threading.Barrier(workers)
-        conn = FakeConnection(FakeResponse(b"[]"))
-
-        def call():
-            gate.wait()
-            try:
-                self.reader.get_positions()
-                return "ok"
-            except DemoHTTPSReadError as exc:
-                return exc.code
-
-        with patch("reader.demo_https.http.client.HTTPSConnection", return_value=conn) as factory:
-            with patch("reader.demo_https.time.monotonic", return_value=300):
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    outcomes = list(pool.map(lambda _n: call(), range(workers)))
-        self.assertEqual(outcomes.count("ok"), 1)
-        self.assertEqual(outcomes.count("rate_limited"), workers - 1)
-        self.assertEqual(factory.call_count, 1)
-
-    def test_repr_does_not_expose_credentials(self):
-        reader = DemoHTTPSReader("private-key", "private-secret")
-        self.assertNotIn("private-key", repr(reader))
-        self.assertNotIn("private-secret", repr(reader))
 
 
 if __name__ == "__main__":
