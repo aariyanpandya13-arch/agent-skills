@@ -236,18 +236,19 @@ class TestIntegrationSourceBoundary(unittest.TestCase):
             )
             self.assertEqual(actual, Counter(expected), module)
 
-    def test_no_order_execution_imports_or_call_paths(self):
+    def test_no_order_execution_imports_or_calls(self):
         violations = []
         for module, tree in self.trees.items():
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
-                        if alias.name.rsplit(".", 1)[-1].lower() in ORDER_EXECUTION_NAMES:
-                            violations.append((module, node.lineno, "import", alias.name))
+                        imported_name = alias.name.rsplit(".", 1)[-1].lower()
+                        if imported_name in ORDER_EXECUTION_NAMES | DYNAMIC_OR_NETWORK_CALL_NAMES:
+                            violations.append((module, node.lineno, "sensitive-import", alias.name))
                 elif isinstance(node, ast.ImportFrom):
                     for alias in node.names:
-                        if alias.name.lower() in ORDER_EXECUTION_NAMES:
-                            violations.append((module, node.lineno, "from-import", alias.name))
+                        if alias.name.lower() in ORDER_EXECUTION_NAMES | DYNAMIC_OR_NETWORK_CALL_NAMES:
+                            violations.append((module, node.lineno, "sensitive-from-import", alias.name))
                 elif isinstance(node, ast.Call):
                     function = node.func
                     called_name = (
