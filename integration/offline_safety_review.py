@@ -134,7 +134,17 @@ def review_offline_safety(
         input_errors += (preflight_collection_error,)
 
     blockers: list[str] = []
-    if gap.status != "SNAPSHOT_REVIEW_ONLY" or not gap.snapshot_shape_accepted:
+    # ``GAPS_FOUND`` is the normal status even for a structurally accepted
+    # snapshot: the gap report always lists absent risk/research state. Only a
+    # malformed shape or implausible capture makes the snapshot unavailable to
+    # this descriptive review. The snapshot remains unverified either way.
+    if (
+        not gap.snapshot_shape_accepted
+        or not gap.capture_locally_plausible
+        or not gap.summary_value_present
+        or not gap.position_values_present
+        or not gap.open_orders_present
+    ):
         blockers.append("snapshot_unavailable_or_invalid")
     if gap.snapshot_remains_unverified:
         blockers.append("snapshot_is_unverified")
