@@ -152,7 +152,7 @@ def run_synthetic_research_review(
             "independently_verified": False,
             "source_quality_established": False,
         },
-        "history_status": "validated_by_costed_simulator" if simulation is not None else "not_run_operator_stop",
+        "history_status": "structure_checked_source_unverified" if simulation is not None else "not_run_operator_stop",
         "simulation_status": simulation_status,
         "simulation": simulation,
         "safety": {
