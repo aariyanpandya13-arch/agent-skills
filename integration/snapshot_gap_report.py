@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 from broker_mapping.mapping import AccountSummary, Position, PositionSnapshot
-from reader.demo_snapshot import Snapshot
+from reader.demo_snapshot import INTERVAL, Snapshot
 
 
 # These are requirements of research.hypothetical_decision.NormalizedAccountSnapshot
@@ -132,16 +132,23 @@ def build_gap_report(snapshot: Any, *, now_utc: datetime) -> SnapshotGapReport:
         findings.append(Finding("changed_during_capture", "Repeated reads differed; snapshot is not a stable even at the structural level."))
 
     times = snapshot.captured_at if type(snapshot.captured_at) is tuple else ()
+    # Reader timestamps are grouped by endpoint: first-pass summary/positions/
+    # orders, then second-pass summary/positions/orders. Check each endpoint's
+    # own second observation against its first; the grouped tuple is not globally
+    # chronological when endpoint polling intervals differ.
     time_ok = (
         _utc(now_utc) and len(times) == 6 and all(_utc(t) for t in times)
-        and all(times[i] <= times[i + 1] for i in range(len(times) - 1))
+        and all(
+            times[index] + INTERVAL[endpoint] <= times[index + 3]
+            for index, endpoint in enumerate(("summary", "positions", "orders"))
+        )
     )
     if time_ok:
         age = now_utc - max(times)
         span = max(times) - min(times)
         time_ok = timedelta(0) <= age <= timedelta(seconds=15) and span <= timedelta(seconds=12)
     if not time_ok:
-        findings.append(Finding("capture_time_not_locally_plausible", "Six ordered UTC observations, a non-future capture, age ≤15s, and span ≤12s are required for this limited sanity check."))
+        findings.append(Finding("capture_time_not_locally_plausible", "Six UTC observations with each endpoint meeting its configured repeat interval, a non-future capture, age ≤15s, and span ≤12s are required for this limited sanity check."))
 
     account = snapshot.account if type(snapshot.account) is AccountSummary else None
     positions = snapshot.positions if type(snapshot.positions) is PositionSnapshot else None
