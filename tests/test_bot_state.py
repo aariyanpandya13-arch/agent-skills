@@ -4,6 +4,7 @@ import os
 import stat
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -32,6 +33,30 @@ class SafetyStateTests(unittest.TestCase):
                 os.symlink(os.path.join(root, "missing-target"), directory)
                 with self.assertRaisesRegex(StateError, "real directory"):
                     SafetyState(directory).load()
+
+        def test_unsafe_intent_lock_fails_closed(self):
+            with tempfile.TemporaryDirectory() as state_dir:
+                state = SafetyState(state_dir)
+                state._check_directory(create=True)
+                lock_path = state.directory / ".state.lock"
+                lock_path.write_text("", encoding="utf-8")
+                os.chmod(lock_path, 0o644)
+                with self.assertRaisesRegex(StateError, "lock owner or permissions"):
+                    state.record_intent("AAPL_US_EQ", "1", "unknown", "reconcile")
+
+        def test_concurrent_intent_writers_preserve_every_ledger_entry(self):
+            with tempfile.TemporaryDirectory() as state_dir:
+                def write(index):
+                    SafetyState(state_dir).record_intent(
+                        "AAPL_US_EQ", str(index + 1), "unknown", "manual reconcile"
+                    )
+
+                with ThreadPoolExecutor(max_workers=12) as pool:
+                    list(pool.map(write, range(48)))
+                stored = SafetyState(state_dir).load()
+                self.assertTrue(stored["halted"])
+                self.assertEqual(len(stored["intents"]), 48)
+                self.assertEqual(len({item["id"] for item in stored["intents"]}), 48)
 
         def test_submitted_and_unknown_intents_latch_manual_halt(self):
             for outcome in ("submitted", "unknown"):
