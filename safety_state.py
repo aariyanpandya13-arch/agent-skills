@@ -20,6 +20,16 @@ class StateError(ValueError):
 MAX_STATE_BYTES = 4 * 1024 * 1024
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject ambiguous JSON objects instead of silently taking the last key."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise StateError("Safety state contains duplicate JSON keys; refusing to run.")
+        result[key] = value
+    return result
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -76,7 +86,7 @@ class SafetyState:
                     raw_state = handle.read(MAX_STATE_BYTES + 1)
                 if len(raw_state) > MAX_STATE_BYTES:
                     raise StateError("Safety state exceeds the size limit; refusing to run.")
-                state = json.loads(raw_state.decode("utf-8"))
+                state = json.loads(raw_state.decode("utf-8"), object_pairs_hook=_unique_object)
             finally:
                 if fd >= 0:
                     os.close(fd)
