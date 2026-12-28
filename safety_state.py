@@ -32,12 +32,14 @@ class SafetyState:
         self.path = self.directory / "state.json"
 
     def _check_directory(self, create: bool = False) -> bool:
-        if not self.directory.exists():
+        try:
+            info = self.directory.lstat()
+        except FileNotFoundError:
             if not create:
                 return False
             self.directory.mkdir(parents=True, mode=0o700, exist_ok=True)
             os.chmod(self.directory, 0o700)
-        info = self.directory.lstat()
+            info = self.directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
             raise StateError("Safety state directory must be a real directory.")
         if info.st_uid != os.getuid():
