@@ -1,11 +1,13 @@
 """Private, atomic, fail-closed manual halt and order-intent ledger."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
 import tempfile
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -102,20 +104,44 @@ class SafetyState:
             raise StateError("Order intents exist without a halt; refusing to run.")
         return state
 
+    @contextmanager
+    def _intent_lock(self):
+        """Serialize cooperating local writers so atomic replace cannot lose intents."""
+        self._check_directory(create=True)
+        lock_path = self.directory / ".state.lock"
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(lock_path, flags, 0o600)
+        except OSError as exc:
+            raise StateError("Safety state lock is unavailable; refusing to write.") from exc
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) & 0o077):
+                raise StateError("Safety state lock owner or permissions are unsafe.")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
+            except OSError as exc:
+                raise StateError("Safety state lock failed; refusing to write.") from exc
+        finally:
+            os.close(fd)
+
     def record_intent(self, ticker: str, quantity: str, status: str, reason: str) -> None:
         """Persist an intent before any possible submission; latch on blocked/unknown/submitted."""
         if status not in {"blocked_before_submission", "submitted", "unknown"}:
             raise ValueError("Unsupported order intent status.")
-        state = self.load()
-        intent = {
-            "id": str(uuid.uuid4()), "created_at": utc_now(), "ticker": ticker,
-            "quantity": quantity, "status": status,
-        }
-        state["intents"].append(intent)
-        state["halted"] = True
-        state["reason"] = reason
-        state["updated_at"] = utc_now()
-        self._write(state)
+        with self._intent_lock():
+            state = self.load()
+            intent = {
+                "id": str(uuid.uuid4()), "created_at": utc_now(), "ticker": ticker,
+                "quantity": quantity, "status": status,
+            }
+            state["intents"].append(intent)
+            state["halted"] = True
+            state["reason"] = reason
+            state["updated_at"] = utc_now()
+            self._write(state)
 
     def _write(self, state: dict[str, Any]) -> None:
         self._check_directory(create=True)
