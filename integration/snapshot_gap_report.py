@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 from broker_mapping.mapping import AccountSummary, Position, PositionSnapshot
-from reader.demo_snapshot import INTERVAL, Snapshot
+from reader.demo_snapshot import INTERVAL, Snapshot, snapshot_orders_are_well_formed
 
 
 # These are requirements of research.hypothetical_decision.NormalizedAccountSnapshot
@@ -91,11 +91,12 @@ def build_gap_report(snapshot: Any, *, now_utc: datetime) -> SnapshotGapReport:
             missing_research_inputs=RESEARCH_INPUT_GAPS,
         )
 
+    orders_shape_ok = snapshot_orders_are_well_formed(snapshot.open_orders)
     shape_ok = (
         type(snapshot.account) is AccountSummary
         and type(snapshot.positions) is PositionSnapshot
         and type(snapshot.positions.positions) is tuple
-        and type(snapshot.open_orders) is tuple
+        and orders_shape_ok
         and type(snapshot.captured_at) is tuple
     )
     if not shape_ok:
@@ -169,9 +170,9 @@ def build_gap_report(snapshot: Any, *, now_utc: datetime) -> SnapshotGapReport:
     )
     if not position_values:
         findings.append(Finding("position_valuation_unavailable", "One or more position values are missing, invalid, or not in the account wallet currency."))
-    orders_present = type(snapshot.open_orders) is tuple
+    orders_present = orders_shape_ok
     if not orders_present:
-        findings.append(Finding("open_orders_unavailable", "An immutable open-order collection is absent."))
+        findings.append(Finding("open_orders_unavailable", "An immutable, schema-checked open-order collection is absent or malformed."))
 
     # Keep the positive observations explicitly descriptive: they are payload
     # presence, never verified valuation, freshness, identity, or risk state.
