@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import requests
 import bot
-from safety_state import SafetyState, StateError
+from safety_state import MAX_STATE_BYTES, SafetyState, StateError
 from test_support import BASE_ENV, FakeSession, Response, RunHarness, order, position, start_network_guards, stop_network_guards
 
 def setUpModule():
@@ -41,6 +41,23 @@ class SafetyStateTests(unittest.TestCase):
                 state.path.write_text(json.dumps({"version": 1, "halted": False, "reason": None, "intents": []}), encoding="utf-8")
                 os.chmod(state.path, 0o644)
                 with self.assertRaisesRegex(StateError, "permissions"):
+                    state.load()
+
+        def test_state_version_requires_an_exact_integer(self):
+            for version in (True, 1.0, "1", None):
+                with self.subTest(version=version), tempfile.TemporaryDirectory() as state_dir:
+                    state = SafetyState(state_dir)
+                    state._write({"version": version, "halted": False,
+                                  "reason": None, "intents": []})
+                    with self.assertRaisesRegex(StateError, "schema is invalid"):
+                        state.load()
+
+        def test_oversized_state_fails_closed(self):
+            with tempfile.TemporaryDirectory() as state_dir:
+                state = SafetyState(state_dir)
+                state._write({"version": 1, "halted": False,
+                              "reason": "x" * (MAX_STATE_BYTES + 1), "intents": []})
+                with self.assertRaisesRegex(StateError, "size limit"):
                     state.load()
 
         def test_intent_ledger_cannot_be_cleared_by_editing_halted_flag(self):
