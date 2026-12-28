@@ -91,6 +91,23 @@ class SafetyStateTests(unittest.TestCase):
                     with self.assertRaisesRegex(StateError, "schema is invalid"):
                         state.load()
 
+        def test_duplicate_json_keys_at_any_depth_fail_closed(self):
+            ambiguous_states = (
+                # Last-key-wins parsing would erase the existing stop marker.
+                '{"version":1,"halted":true,"halted":false,"reason":null,"intents":[]}',
+                # Duplicate nested ledger fields are ambiguous too.
+                '{"version":1,"halted":true,"reason":"reconcile","intents":[{"id":"x",'
+                '"created_at":"2026-01-01T00:00:00Z","ticker":"AAPL_US_EQ","quantity":"1",'
+                '"status":"unknown","status":"blocked_before_submission"}]}',
+            )
+            for raw in ambiguous_states:
+                with self.subTest(raw=raw), tempfile.TemporaryDirectory() as state_dir:
+                    state = SafetyState(state_dir)
+                    state.path.write_text(raw, encoding="utf-8")
+                    os.chmod(state.path, 0o600)
+                    with self.assertRaisesRegex(StateError, "duplicate JSON keys"):
+                        state.load()
+
         def test_oversized_state_fails_closed(self):
             with tempfile.TemporaryDirectory() as state_dir:
                 state = SafetyState(state_dir)
