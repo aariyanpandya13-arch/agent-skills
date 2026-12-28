@@ -15,6 +15,9 @@ class StateError(ValueError):
     """Persistent safety state is missing, unsafe, or corrupt."""
 
 
+MAX_STATE_BYTES = 4 * 1024 * 1024
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -62,9 +65,14 @@ class SafetyState:
                 if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != os.getuid()
                         or stat.S_IMODE(opened.st_mode) & 0o077):
                     raise StateError("Opened safety state has unsafe owner or permissions.")
-                with os.fdopen(fd, "r", encoding="utf-8") as handle:
+                if opened.st_size > MAX_STATE_BYTES:
+                    raise StateError("Safety state exceeds the size limit; refusing to run.")
+                with os.fdopen(fd, "rb") as handle:
                     fd = -1
-                    state = json.load(handle)
+                    raw_state = handle.read(MAX_STATE_BYTES + 1)
+                if len(raw_state) > MAX_STATE_BYTES:
+                    raise StateError("Safety state exceeds the size limit; refusing to run.")
+                state = json.loads(raw_state.decode("utf-8"))
             finally:
                 if fd >= 0:
                     os.close(fd)
@@ -72,7 +80,8 @@ class SafetyState:
             if isinstance(exc, StateError):
                 raise
             raise StateError("Safety state is unreadable or corrupt; refusing to run.") from exc
-        if (not isinstance(state, dict) or state.get("version") != 1
+        if (not isinstance(state, dict) or type(state.get("version")) is not int
+                or state.get("version") != 1
                 or not isinstance(state.get("halted"), bool)
                 or not isinstance(state.get("intents"), list)
                 or (state.get("reason") is not None and not isinstance(state.get("reason"), str))
