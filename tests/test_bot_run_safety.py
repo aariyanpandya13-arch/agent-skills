@@ -52,6 +52,21 @@ class TestBlockedRun(RunHarness):
         self.assertEqual(session.get_calls, [])
         self.assertEqual(session.post_calls, [])
 
+    def test_duplicate_safety_state_json_stops_before_broker_access(self):
+        with tempfile.TemporaryDirectory() as state_dir:
+            state = SafetyState(state_dir)
+            state._check_directory(create=True)
+            state.path.write_text(
+                '{"version":1,"halted":true,"halted":false,"reason":null,"intents":[]}',
+                encoding="utf-8",
+            )
+            os.chmod(state.path, 0o600)
+            result, _, stderr = self.run_quietly(
+                ForbiddenBroker(), BASE_ENV | {"T212_STATE_DIR": state_dir}
+            )
+            self.assertEqual(result, 1)
+            self.assertIn("duplicate JSON keys", stderr)
+
     def test_dry_run_does_not_consult_untrusted_or_malformed_adapter_responses(self):
         session = FakeSession()
         session.responses = [RuntimeError("unexpected response access")]
