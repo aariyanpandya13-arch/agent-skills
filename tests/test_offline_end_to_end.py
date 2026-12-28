@@ -169,6 +169,83 @@ class OfflineEndToEndTests(unittest.TestCase):
                 self.assertFalse(result.actual_state_verified or result.trading_enabled
                                  or result.orders_allowed)
 
+    def test_partial_replayed_and_malformed_evidence_stays_blocked(self):
+        snapshot, _, clock = collect()
+        malformed_snapshot = replace(snapshot, open_orders=(object(),))
+        bundle = validation(clock.now)
+        duplicate_fill = [
+            {"order": {"id": 101}, "fill": {"id": 201}},
+            {"order": {"id": 101}, "fill": {"id": 201}},
+        ]
+        bundle["history"] = EndpointCapture(
+            HISTORY_ROUTE, clock.now, False, duplicate_fill, pages_seen=2,
+        )
+        result = review_offline_safety(
+            malformed_snapshot, snapshot_validation=bundle,
+            preflight_evidence=None, assessment_id=SCENARIO, as_of=clock.now,
+            expected_bindings={}, now_utc=clock.now,
+        )
+        self.assertIn("snapshot_unavailable_or_invalid", result.blockers)
+        self.assertIn("snapshot_evidence:incomplete_orders", result.blockers)
+        self.assertIn("snapshot_evidence:duplicate_history_fill_id", result.blockers)
+        self.assertFalse(result.trading_enabled or result.orders_allowed)
+
+    def test_stale_evidence_is_blocked_after_elapsed_capture_window(self):
+        snapshot, _, clock = collect()
+        elapsed = clock.now + timedelta(minutes=2)
+        bundle = validation(clock.now)
+        bundle["evaluated_at"] = elapsed
+        result = review_offline_safety(
+            snapshot, snapshot_validation=bundle, preflight_evidence=None,
+            assessment_id=SCENARIO, as_of=elapsed, expected_bindings={}, now_utc=elapsed,
+        )
+        self.assertIn("snapshot_unavailable_or_invalid", result.blockers)
+        self.assertIn("snapshot_evidence:stale_capture", result.blockers)
+        self.assertFalse(result.trading_enabled or result.orders_allowed)
+
+    def test_replayed_contradictory_preflight_envelopes_are_malformed(self):
+        snapshot, _, clock = collect()
+        gate, required = next(iter(GATE_BINDINGS.items()))
+        expected = {key: f"scenario:{key}" for key in required}
+        envelope = {
+            "gate": gate, "claim": "pass",
+            "provenance": {"source": "offline fixture", "collector": "test", "reference": "case-1"},
+            "binding": expected,
+            "observed_at": (clock.now - timedelta(seconds=1)).isoformat(),
+            "expires_at": (clock.now + timedelta(minutes=1)).isoformat(),
+        }
+        contradictory = copy.deepcopy(envelope)
+        contradictory["claim"] = "fail"
+        result = review_offline_safety(
+            snapshot, snapshot_validation=validation(clock.now),
+            preflight_evidence=[envelope, contradictory], assessment_id=SCENARIO,
+            as_of=clock.now.isoformat(), expected_bindings=expected, now_utc=clock.now,
+        )
+        self.assertIn(f"{gate}=malformed", result.preflight_gate_statuses)
+        self.assertFalse(result.preflight_claims_cover_all_gates)
+        self.assertIn("preflight_gates_incomplete_or_nonpositive", result.blockers)
+        self.assertFalse(result.trading_enabled or result.orders_allowed)
+
+    def test_persisted_operator_stop_is_seen_by_a_fresh_integration_instance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            OperatorLatch(Path(tmp)).latch("offline restart regression")
+            fresh_latch = OperatorLatch(Path(tmp))
+            history = bars()
+            report = run_synthetic_research_review(
+                scenario_id=SCENARIO,
+                data_provenance={"source": "offline fixture", "dataset_ref": "restart-case", "synthetic_only": True},
+                bars=history,
+                signals={history["SYN"][0]["date"]: "SYN"},
+                costs=TradingCosts(spread_bps=8, slippage_bps=5, commission_bps=2),
+                assessment_at=NOW.isoformat(), initial_cash_gbp=500.0,
+                operator_latch=fresh_latch,
+            )
+        self.assertEqual(report["safety"]["operator_stop"]["state"], "latched")
+        self.assertEqual(report["simulation_status"], "blocked_by_operator_stop")
+        self.assertIsNone(report["simulation"])
+        self.assertFalse(report["safety"]["actionable"] or report["safety"]["orders_allowed"]
+                         or report["safety"]["trading_enabled"])
+
     def test_research_cash_is_not_a_verified_account_join(self):
         # A scenario label does not join fabricated account and history evidence.
         snapshot, _, clock = collect()
