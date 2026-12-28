@@ -174,6 +174,31 @@ def _orders(raw: Any) -> tuple[Mapping[str, Any], ...]:
                  for row in raw)
 
 
+def snapshot_orders_are_well_formed(value: Any) -> bool:
+    """Check a collector-shaped immutable order tuple without trusting its source.
+
+    A caller can construct ``Snapshot`` directly, so downstream descriptive
+    reports must not treat arbitrary tuple contents as validated merely because
+    the outer container is immutable. This validates only the local schema; it
+    does not establish provenance, completeness, or broker truth.
+    """
+    if type(value) is not tuple or len(value) > MAX_ROWS:
+        return False
+    try:
+        raw: list[dict[str, Any]] = []
+        for row in value:
+            if type(row) is not MappingProxyType:
+                return False
+            instrument = row.get("instrument")
+            if type(instrument) is not MappingProxyType:
+                return False
+            raw.append({**row, "instrument": dict(instrument)})
+        _orders(raw)
+    except Exception:
+        return False
+    return True
+
+
 _METHODS = {
     "summary": ("get_account_summary", "get_summary"),
     "positions": ("get_positions",),
