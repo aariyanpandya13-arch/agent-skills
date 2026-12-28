@@ -19,6 +19,20 @@ def tearDownModule():
     stop_network_guards()
 
 class SafetyStateTests(unittest.TestCase):
+        def test_missing_state_directory_remains_distinct_from_invalid_symlink(self):
+            with tempfile.TemporaryDirectory() as root:
+                missing = os.path.join(root, "not-created")
+                self.assertEqual(SafetyState(missing).load(), {
+                    "version": 1, "halted": False, "reason": None, "intents": []
+                })
+
+        def test_dangling_state_directory_symlink_fails_closed(self):
+            with tempfile.TemporaryDirectory() as root:
+                directory = os.path.join(root, "dangling")
+                os.symlink(os.path.join(root, "missing-target"), directory)
+                with self.assertRaisesRegex(StateError, "real directory"):
+                    SafetyState(directory).load()
+
         def test_submitted_and_unknown_intents_latch_manual_halt(self):
             for outcome in ("submitted", "unknown"):
                 with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as state_dir:
