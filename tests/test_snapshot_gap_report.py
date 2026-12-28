@@ -118,6 +118,41 @@ class SnapshotGapReportTests(unittest.TestCase):
         self.assertFalse(report.capture_locally_plausible)
         self.assertIn("invalid_snapshot_shape", {f.code for f in report.findings})
 
+    def test_malformed_or_partial_open_order_rows_are_not_accepted(self):
+        from types import MappingProxyType
+
+        snapshot, clock, _ = mocked_snapshot()
+        candidates = (
+            (object(),),
+            (MappingProxyType({"id": 42}),),
+        )
+        for rows in candidates:
+            with self.subTest(rows=rows):
+                report = build_gap_report(
+                    Snapshot(snapshot.account, snapshot.positions, rows,
+                             snapshot.captured_at, False),
+                    now_utc=clock.now + timedelta(seconds=1),
+                )
+                self.assertFalse(report.snapshot_shape_accepted)
+                self.assertFalse(report.capture_locally_plausible)
+                self.assertFalse(report.open_orders_present)
+                self.assertIn("invalid_snapshot_shape", {f.code for f in report.findings})
+                self.assertIn("open_orders_unavailable", {f.code for f in report.findings})
+
+    def test_oversized_order_tuple_is_rejected(self):
+        from reader.demo_snapshot import MAX_ROWS
+
+        snapshot, clock, _ = mocked_snapshot()
+        oversized = Snapshot(
+            snapshot.account, snapshot.positions,
+            tuple(None for _ in range(MAX_ROWS + 1)),
+            snapshot.captured_at, False,
+        )
+        report = build_gap_report(oversized, now_utc=clock.now + timedelta(seconds=1))
+        self.assertFalse(report.snapshot_shape_accepted)
+        self.assertFalse(report.open_orders_present)
+        self.assertIn("open_orders_unavailable", {f.code for f in report.findings})
+
     def test_fabricated_verification_markers_are_flagged_not_trusted(self):
         snapshot, clock, _ = mocked_snapshot()
         forged = Snapshot(
