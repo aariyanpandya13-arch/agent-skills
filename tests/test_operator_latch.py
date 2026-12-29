@@ -9,8 +9,10 @@ from pathlib import Path
 from operator_latch import LatchError, OperatorLatch
 
 
-def _latch_in_child(directory: str, reason: str, results) -> None:
+def _latch_in_child(directory: str, reason: str, results, barrier=None) -> None:
     try:
+        if barrier is not None:
+            barrier.wait(timeout=10)
         OperatorLatch(directory).latch(reason)
         results.put(None)
     except Exception as exc:  # return child errors to the test process
@@ -39,11 +41,11 @@ class OperatorLatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = str(Path(directory) / "private")
             latch = OperatorLatch(target)
-            latch.load()  # create the common lock before launching writers
             ctx = multiprocessing.get_context("fork")
             results = ctx.Queue()
+            first_use_barrier = ctx.Barrier(8)
             processes = [
-                ctx.Process(target=_latch_in_child, args=(target, f"writer-{i}", results))
+                ctx.Process(target=_latch_in_child, args=(target, f"writer-{i}", results, first_use_barrier))
                 for i in range(8)
             ]
             for process in processes:
@@ -105,6 +107,55 @@ class OperatorLatchTests(unittest.TestCase):
             latch._atomic_write(state)
             self.assertTrue(latch.must_stop())
             with self.assertRaises(LatchError):
+                latch.load()
+
+    def test_version_rejects_bool_and_float_lookalikes(self):
+        for version in (True, 1.0):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                latch = OperatorLatch(directory)
+                latch.load()  # materialize the private directory and lock
+                latch._atomic_write({
+                    "version": version,
+                    "latched": True,
+                    "events": [{"id": "x", "at": "now", "reason": "stop"}],
+                })
+                self.assertTrue(latch.must_stop())
+                with self.assertRaisesRegex(LatchError, "schema is invalid"):
+                    latch.load()
+
+    def test_public_latch_rejects_oversize_without_replacing_existing_sticky_stop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            latch = OperatorLatch(directory)
+            # Reproduce the review boundary: 2,712 valid 500-NUL reasons, with
+            # a serialized prior latch just 352 bytes below the 8 MiB ceiling.
+            prior = {
+                "version": 1,
+                "latched": True,
+                "events": [
+                    {"id": "x" * 62, "at": "x", "reason": "\0" * 500}
+                    for _ in range(2712)
+                ],
+            }
+            latch._atomic_write(prior)
+            original_bytes = latch.state_path.read_bytes()
+            self.assertEqual(len(original_bytes), latch.MAX_STATE_BYTES - 352)
+            self.assertTrue(latch.must_stop())
+
+            with self.assertRaisesRegex(LatchError, "would exceed the size limit"):
+                latch.latch("\0" * 500)
+
+            self.assertEqual(latch.state_path.read_bytes(), original_bytes)
+            self.assertTrue(latch.must_stop())
+            self.assertEqual(len(latch.load()["events"]), 2712)
+
+    def test_oversized_latch_state_is_bounded_and_vetoes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            latch = OperatorLatch(directory)
+            latch.latch("stop")
+            with latch.state_path.open("ab") as handle:
+                handle.write(b" " * (latch.MAX_STATE_BYTES + 1))
+            self.assertTrue(latch.must_stop())
+            with self.assertRaisesRegex(LatchError, "size limit"):
                 latch.load()
 
     def test_no_clear_or_authorize_api(self):
