@@ -37,6 +37,7 @@ class OperatorLatch:
     VERSION = 1
     MAX_EVENTS = 10_000
     MAX_REASON_LENGTH = 500
+    MAX_STATE_BYTES = 8 * 1024 * 1024
 
     def __init__(self, directory: str | os.PathLike[str]):
         self.directory = Path(directory).expanduser()
@@ -94,6 +95,8 @@ class OperatorLatch:
             raise LatchError("Operator-latch state must be a regular, non-symlink file.")
         if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
             raise LatchError("Operator-latch state must be user-owned with mode 0600.")
+        if info.st_size > self.MAX_STATE_BYTES:
+            raise LatchError("Operator-latch state exceeds the size limit; stop required.")
         fd = -1
         try:
             fd = os.open(self.state_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -101,9 +104,14 @@ class OperatorLatch:
             if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != os.getuid()
                     or stat.S_IMODE(opened.st_mode) != 0o600):
                 raise LatchError("Opened operator-latch state has unsafe ownership or permissions.")
-            with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            if opened.st_size > self.MAX_STATE_BYTES:
+                raise LatchError("Opened operator-latch state exceeds the size limit; stop required.")
+            with os.fdopen(fd, "rb") as handle:
                 fd = -1
-                state = json.load(handle)
+                raw_state = handle.read(self.MAX_STATE_BYTES + 1)
+                if len(raw_state) > self.MAX_STATE_BYTES:
+                    raise LatchError("Operator-latch state exceeds the size limit; stop required.")
+                state = json.loads(raw_state.decode("utf-8"))
         except LatchError:
             raise
         except (OSError, ValueError) as exc:
@@ -112,7 +120,8 @@ class OperatorLatch:
             if fd >= 0:
                 os.close(fd)
         if (not isinstance(state, dict) or set(state) != {"version", "latched", "events"}
-                or state.get("version") != self.VERSION or state.get("latched") is not True
+                or type(state.get("version")) is not int or state.get("version") != self.VERSION
+                or state.get("latched") is not True
                 or not isinstance(state.get("events"), list) or not state["events"]
                 or len(state["events"]) > self.MAX_EVENTS):
             raise LatchError("Operator-latch schema is invalid; stop required.")
@@ -156,15 +165,21 @@ class OperatorLatch:
             return state
 
     def _atomic_write(self, state: dict[str, Any]) -> None:
+        try:
+            payload = (json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        except (TypeError, ValueError, UnicodeError, OverflowError) as exc:
+            raise LatchError("Could not serialize operator stop state safely.") from exc
+        if len(payload) > self.MAX_STATE_BYTES:
+            raise LatchError("Operator-latch state would exceed the size limit; stop required.")
+
         fd = -1
         temporary: str | None = None
         try:
             fd, temporary = tempfile.mkstemp(prefix=".operator-latch-", dir=self.directory)
             os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            with os.fdopen(fd, "wb") as handle:
                 fd = -1
-                json.dump(state, handle, sort_keys=True, separators=(",", ":"))
-                handle.write("\n")
+                handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, self.state_path)
