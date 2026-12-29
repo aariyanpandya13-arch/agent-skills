@@ -112,6 +112,8 @@ def run_research(
     benchmark_start = float(benchmark[holdout_start]["open"])
     benchmark_end = float(benchmark[-1]["close"])
     benchmark_return = benchmark_end / benchmark_start - 1.0
+    if not math.isfinite(benchmark_return):
+        raise ResearchError("benchmark produced non-finite return")
     return ResearchResult(
         selected=selected,
         training_return=training_return,
