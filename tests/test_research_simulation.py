@@ -63,3 +63,42 @@ class ResearchSimulationTests(ResearchTestCase):
             self.assertEqual(result["exits"], ())
             self.assertAlmostEqual(result["final_equity"], expected)
             self.assertAlmostEqual(result["return"], expected / 500.0 - 1.0)
+
+        def test_finite_extreme_prices_cannot_return_nonfinite_simulation_metrics(self):
+            prices = [1e-308, 1.1e-308, 1.2e-308, 1.3e-308,
+                      1.4e-308, 1.5e-308, 1.6e-308, 1.7e-308]
+            bars = [{
+                "date": (date(2024, 1, 1) + timedelta(days=index)).isoformat(),
+                "open": price, "high": 1e308 if index == 3 else price,
+                "low": price, "close": price,
+            } for index, price in enumerate(prices)]
+            with self.assertRaisesRegex(ResearchError, "non-finite results"):
+                _simulate({"EXTREME": bars}, Candidate(2, 0.05),
+                          3, 7, 500.0, 0.02, 1.0)
+
+        def test_finite_extreme_benchmark_prices_cannot_return_infinity(self):
+            assets, benchmark = synthetic_bars(100)
+            for bar in benchmark[70:]:
+                bar.update(open=1e-308, high=1e-308, low=1e-308, close=1e-308)
+            benchmark[-1].update(open=1e308, high=1e308, low=1e308, close=1e308)
+            with self.assertRaisesRegex(ResearchError, "benchmark produced non-finite return"):
+                self.run_fixture(assets, benchmark)
+
+        def test_public_research_rejects_overflowed_momentum_ratio(self):
+            assets, benchmark = synthetic_bars(100)
+            for index, bar in enumerate(assets["ALPHA"]):
+                price = (1e-308 if index < 3 else
+                         1e308 if index == 3 else 10.0 + index)
+                bar.update(open=price, high=price, low=price, close=price)
+            with self.assertRaisesRegex(ResearchError, "invalid relative price"):
+                self.run_fixture(
+                    assets, benchmark, candidates=(Candidate(2, 0.05),))
+
+        def test_public_research_rejects_unrepresentable_tiny_stop(self):
+            assets, benchmark = synthetic_bars(100)
+            for index, bar in enumerate(assets["ALPHA"]):
+                price = (1.0 + index * 0.01) * 1e-100
+                bar.update(open=price, high=price, low=price, close=price)
+            with self.assertRaisesRegex(ResearchError, "stop is not representable"):
+                self.run_fixture(
+                    assets, benchmark, candidates=(Candidate(2, 5e-324),))
