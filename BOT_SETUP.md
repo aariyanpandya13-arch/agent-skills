@@ -4,7 +4,7 @@ This document covers only `bot.py`, the small AAPL example in this repository. T
 
 ## Current behavior
 
-- `T212_ENV` defaults to `demo`; every other value, including `live`, is rejected by local configuration validation. The setting does not select a broker URL because the program makes no broker connections.
+- `T212_ENV` must be explicitly set to `demo`; missing, blank, malformed, or any other value is rejected before local safety-state access. This standalone program accepts no live mode and makes no broker connections. Do not set up or provide broker credentials for it; it does not read them.
 - `T212_DRY_RUN` defaults to `true`. In this mode it prints an explicit offline-stop message and says broker holdings/orders were not reconciled. It prepares no order.
 - If `T212_DRY_RUN=false`, execution is still disabled. The program writes a local `blocked_before_submission` intent with quantity `0`, latches a halt, prints a stop message, and exits nonzero. It does not inspect holdings or orders first. There is no automatic retry or broker access in either mode.
 - The advisory halt/intent file defaults to `~/.local/state/trading212-bot/state.json`; `T212_STATE_DIR` can point elsewhere. Directory/file permissions are restricted and writes are atomic. Missing state means no halt; corrupt, malformed, symlinked, wrongly owned, or overly permissive state stops execution.
@@ -13,10 +13,16 @@ This document covers only `bot.py`, the small AAPL example in this repository. T
 
 ## Local offline run
 
-No API key, secret, `requests` dependency, or network setup is needed. Run the program with the defaults: it validates local settings and prints the offline-stop message. To test the blocked non-dry-run path, use a temporary state directory so the halt does not affect your normal local state:
+No API key, secret, `requests` dependency, or network setup is needed. Explicitly choose the only accepted mode (`demo`) each time; omitting it is a safe-stop error. The bot remains offline-only and setting demo does not authorize broker access or orders.
 
 ```bash
-T212_STATE_DIR="$(mktemp -d)" T212_DRY_RUN=false python bot.py
+T212_ENV=demo python bot.py
+```
+
+To test the blocked non-dry-run path, still explicitly set demo and use a temporary state directory so the halt does not affect your normal local state:
+
+```bash
+T212_ENV=demo T212_STATE_DIR="$(mktemp -d)" T212_DRY_RUN=false python bot.py
 ```
 
 Run the offline unit tests with:
