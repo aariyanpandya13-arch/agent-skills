@@ -15,7 +15,10 @@ def _leader(series: Mapping[str, Sequence[Mapping[str, object]]], asof: int,
     for symbol, bars in series.items():
         start = float(bars[asof - lookback]["close"])
         finish = float(bars[asof]["close"])
-        ranked.append((-(finish / start - 1.0), symbol))
+        relative_price = finish / start
+        if not math.isfinite(relative_price) or relative_price <= 0.0:
+            raise ResearchError("momentum calculation produced an invalid relative price")
+        ranked.append((-(relative_price - 1.0), symbol))
     ranked.sort()  # deterministic lexical tie-break
     return ranked[0][1] if ranked and -ranked[0][0] > 0 else None
 
@@ -101,10 +104,15 @@ def _simulate(
                 quantity = entry_price = stop_price = 0.0
             if target is not None:
                 fill = float(series[target][i]["open"])
+                stop_distance = fill * candidate.stop_fraction
+                stop_price = fill * (1.0 - candidate.stop_fraction)
+                if (not math.isfinite(stop_distance) or stop_distance <= 0.0
+                        or not math.isfinite(stop_price) or not 0.0 < stop_price < fill):
+                    raise ResearchError("candidate stop is not representable at execution price")
                 equity_at_entry = cash
                 risk_cash = equity_at_entry * risk_fraction
                 max_value = min(equity_at_entry * max_position_fraction, budget)
-                quantity = min(risk_cash / (fill * candidate.stop_fraction), max_value / fill)
+                quantity = min(risk_cash / stop_distance, max_value / fill)
                 quantity = max(0.0, quantity)
                 if quantity > 0.0:
                     symbol = target
@@ -143,8 +151,14 @@ def _simulate(
             mark_position(close)
         final_equity = close_equity
 
+    result_return = final_equity / float(budget) - 1.0
+    if not all(math.isfinite(value) for value in (
+            final_equity, result_return, max_exposure, max_position_value,
+            max_planned_risk)):
+        raise ResearchError("simulation produced non-finite results")
+
     return {
-        "return": final_equity / float(budget) - 1.0,
+        "return": result_return,
         "final_equity": final_equity,
         "max_exposure_fraction": max_exposure,
         "max_position_gbp": max_position_value,
