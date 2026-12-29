@@ -1,6 +1,7 @@
 # Trading 212 official API evidence — safe DEMO research
 
 **Observed:** 2026-12-22 (UTC). Public documentation only; no broker API request was made. No credentials were requested, collected, or written; no orders were placed.
+**Public-doc update reviewed:** 2026-12-29 (Europe/London). The original evidence below records the 2026-12-22 review; the additions dated 2026-12-29 reflect the cited pages as rechecked on that date. Neither review tests current API behavior or historical behavior against an account.
 
 ## What the official docs establish
 
@@ -9,6 +10,21 @@
 - **History / fills:** `GET /equity/history/orders` is documented at 20 requests/minute. Query supports cursor, ticker filter, and limit (max 50); global pagination instructions say default limit 20, follow `nextPagePath` until null. Historical result schema pairs `fill` and `order`: fill has `id`, `filledAt`, `price`, `quantity`, `type`, `tradingMethod`, wallet impact; order has `id`, `createdAt`, `ticker`/instrument (including ISIN), side, requested `quantity`, `filledQuantity`, status and type. This is evidence that the reference exposes fill-level execution records and useful join keys, not proof of completeness or exact behavior under partial fills/corrections. The docs do **not** specify chronological sort order. The history endpoint page calls `cursor` an integer, while general pagination calls it string-or-number and directs clients to use the entire returned `nextPagePath`; follow the latter rather than inventing cursor arithmetic.
 - **Identity / instrument metadata:** `GET /equity/account/summary` (1/5s) returns primary trading account `id`, primary currency, cash and investment metrics; docs say it is the account number visible in-app. It does not, by itself, identify the intended DEMO vs live credential environment. `GET /equity/metadata/instruments` returns accessible instruments with unique `ticker`, ISIN, name, currency, type, etc.; data refreshed every 10 minutes, rate limit 1/50s. Do not map by display name alone.
 - **Authentication and limits:** official guide specifies API key + secret via HTTP Basic authentication; no authenticated calls were made. Help Centre says keys may differ between real and demo accounts and secret is shown once; create/use only a demo-specific key if later authorized, with least permissions (read-only while researching) and IP restriction. Per-account rate limiting; responses advertise rate-limit headers. General docs give max 50 pending orders per ticker/account. Relevant published limits: history GET 20/min; market POST 50/min; limit, stop, and stop-limit POSTs 1/2s each; pending-orders GET 1/5s; cancel-order DELETE 50/min; account summary 1/5s; instruments 1/50s. The cancel page says cancellation is not guaranteed if filling is already underway and a successful response means the cancellation request was accepted; it does not establish that the order is now cancelled.
+
+## Public-doc update (reviewed 2026-12-29 Europe/London)
+
+These additions are limited to what the linked official endpoint references state. A response schema or listed HTTP status is not evidence of live account behavior.
+
+- **Timeouts:** stop-order placement and cancellation references list HTTP 408 as “Timed-out.” They do not say whether the requested action was processed before timeout or define a safe retry/reconciliation procedure. The stop placement reference separately warns the endpoint is non-idempotent and repeated requests may create duplicate orders; do not infer that retrying after a timeout is safe.
+- **Stop trigger:** during regular trading hours, the stop reference says a buy stop triggers when the ask reaches or exceeds `stopPrice`, and a sell stop when the bid reaches or falls below it; triggering places a market order. This documents trigger conditions, not a guaranteed execution price or fill.
+- **Cancellation:** the cancellation reference says a successful response means the cancellation request was accepted, and cancellation is not guaranteed if filling is already underway. Acceptance is not confirmation of a cancelled order; the existing reconciliation gate remains.
+- **Account summary:** the response schema describes `cash.availableToTrade` as funds available for investing, `cash.reservedForOrders` as funds reserved for pending orders and unavailable for new trades, and `cash.inPies` as uninvested cash inside pies. It also lists primary currency, the primary trading account ID (same ID shown in the app), investment metrics and `totalValue`. The reference does not promise freshness, cross-endpoint atomic consistency, or that the account ID identifies DEMO versus live.
+
+### Additional official sources rechecked 2026-12-29
+
+- Stop-order placement (trigger, 408 response, non-idempotency): https://docs.trading212.com/api/orders/placestoporder_1.md
+- Cancellation (acceptance, race caveat, 408 response): https://docs.trading212.com/api/orders/cancelorder.md
+- Account summary (field semantics): https://docs.trading212.com/api/accounts/getaccountsummary.md
 
 ## Gates still unresolved (docs are not operational proof)
 
